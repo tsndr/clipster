@@ -54,6 +54,10 @@ final class HistoryViewModel {
         self.fileIconCache.countLimit = 200
     }
 
+    func requestSearchFocus() {
+        focusTrigger &+= 1
+    }
+
     func prepareForDisplay() {
         searchTask?.cancel()
         searchTask = nil

@@ -3,9 +3,93 @@ import Carbon
 import ClipsterCore
 import SwiftUI
 
+enum HistoryPanelLayout {
+    static let contentWidth: CGFloat = 640
+    static let contentHeight: CGFloat = 460
+    static let cornerRadius: CGFloat = 24
+    static let glassHorizontalPadding: CGFloat = 32
+    static let glassTopPadding: CGFloat = 24
+    static let glassBottomPadding: CGFloat = 44
+
+    static var usesLiquidGlass: Bool {
+        if #available(macOS 26.0, *) {
+            return true
+        }
+        return false
+    }
+
+    static var horizontalChromePadding: CGFloat {
+        usesLiquidGlass ? glassHorizontalPadding : 0
+    }
+
+    static var topChromePadding: CGFloat {
+        usesLiquidGlass ? glassTopPadding : 0
+    }
+
+    static var bottomChromePadding: CGFloat {
+        usesLiquidGlass ? glassBottomPadding : 0
+    }
+
+    static var panelSize: NSSize {
+        NSSize(
+            width: contentWidth + horizontalChromePadding * 2,
+            height: contentHeight + topChromePadding + bottomChromePadding
+        )
+    }
+}
+
 private final class FloatingHistoryPanel: NSPanel {
+    var onCancel: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+
+        if flags == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v":
+                return sendEditAction(#selector(NSText.paste(_:)))
+            case "c":
+                return sendEditAction(#selector(NSText.copy(_:)))
+            case "x":
+                return sendEditAction(#selector(NSText.cut(_:)))
+            case "a":
+                return sendEditAction(#selector(NSText.selectAll(_:)))
+            case "z":
+                return sendEditAction(Selector(("undo:")))
+            default:
+                break
+            }
+        } else if flags == [.command, .shift] {
+            if event.charactersIgnoringModifiers?.lowercased() == "z" {
+                return sendEditAction(Selector(("redo:")))
+            }
+        }
+
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func sendEditAction(_ action: Selector) -> Bool {
+        if let responder = firstResponder, responder.tryToPerform(action, with: self) {
+            return true
+        }
+        if action == Selector(("undo:")), let undoManager = firstResponder?.undoManager, undoManager.canUndo {
+            undoManager.undo()
+            return true
+        }
+        if action == Selector(("redo:")), let undoManager = firstResponder?.undoManager, undoManager.canRedo {
+            undoManager.redo()
+            return true
+        }
+        return NSApp.sendAction(action, to: nil, from: self)
+    }
 }
 
 @MainActor
@@ -85,24 +169,76 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
         }
         self.viewModel = vm
 
+        let usesLiquidGlass = HistoryPanelLayout.usesLiquidGlass
         let newPanel = FloatingHistoryPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
+            contentRect: NSRect(origin: .zero, size: HistoryPanelLayout.panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         newPanel.isFloatingPanel = true
-        newPanel.level = .floating
+        newPanel.level = .statusBar
         newPanel.backgroundColor = .clear
         newPanel.isOpaque = false
-        newPanel.hasShadow = true
+        // Disable WindowServer's rectangular shadow/rim on macOS 26+; NSGlassEffectView renders its own rounded Liquid Glass shadow.
+        newPanel.hasShadow = !usesLiquidGlass
         newPanel.isMovableByWindowBackground = false
         newPanel.hidesOnDeactivate = false
-        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        newPanel.isReleasedWhenClosed = false
+        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         newPanel.delegate = self
+        newPanel.onCancel = { [weak self] in
+            self?.dismiss(restorePreviousApp: true)
+        }
+
+        let hostingView = NSHostingView(
+            rootView: HistoryPopupView(viewModel: vm, usesSystemGlass: usesLiquidGlass)
+        )
+        hostingView.sizingOptions = []
+
+        if #available(macOS 26.0, *) {
+            let containerView = NSView()
+            containerView.wantsLayer = true
+            containerView.layer?.backgroundColor = NSColor.clear.cgColor
+
+            let glassView = NSGlassEffectView()
+            glassView.style = .regular
+            glassView.cornerRadius = HistoryPanelLayout.cornerRadius
+            glassView.translatesAutoresizingMaskIntoConstraints = false
+
+            hostingView.wantsLayer = true
+            hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+            hostingView.layer?.cornerRadius = HistoryPanelLayout.cornerRadius
+            hostingView.layer?.masksToBounds = true
+            hostingView.autoresizingMask = [.width, .height]
+            glassView.contentView = hostingView
+
+            containerView.addSubview(glassView)
+            NSLayoutConstraint.activate([
+                glassView.leadingAnchor.constraint(
+                    equalTo: containerView.leadingAnchor,
+                    constant: HistoryPanelLayout.glassHorizontalPadding
+                ),
+                glassView.trailingAnchor.constraint(
+                    equalTo: containerView.trailingAnchor,
+                    constant: -HistoryPanelLayout.glassHorizontalPadding
+                ),
+                glassView.topAnchor.constraint(
+                    equalTo: containerView.topAnchor,
+                    constant: HistoryPanelLayout.glassTopPadding
+                ),
+                glassView.bottomAnchor.constraint(
+                    equalTo: containerView.bottomAnchor,
+                    constant: -HistoryPanelLayout.glassBottomPadding
+                )
+            ])
+
+            newPanel.contentView = containerView
+        } else {
+            newPanel.contentView = hostingView
+        }
 
         self.panel = newPanel
-        newPanel.contentView = NSHostingView(rootView: HistoryPopupView(viewModel: vm))
         return newPanel
     }
 
@@ -117,10 +253,11 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
             return
         }
 
-        let panelSize = panel.frame.size
-        let x = frame.midX - panelSize.width / 2
-        let y = frame.minY + (frame.height - panelSize.height) * 0.65
-        panel.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+        let visibleX = round(frame.midX - HistoryPanelLayout.contentWidth / 2)
+        let visibleY = round(frame.minY + (frame.height - HistoryPanelLayout.contentHeight) * 0.65)
+        let originX = visibleX - HistoryPanelLayout.horizontalChromePadding
+        let originY = visibleY - HistoryPanelLayout.bottomChromePadding
+        panel.setFrameOrigin(NSPoint(x: originX, y: originY))
     }
 
     private func handleSelection(_ item: ClipboardItem) {

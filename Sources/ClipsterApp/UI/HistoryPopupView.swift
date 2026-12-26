@@ -4,60 +4,67 @@ import SwiftUI
 
 struct HistoryPopupView: View {
     @Bindable var viewModel: HistoryViewModel
-    @FocusState private var isSearchFocused: Bool
+    let usesSystemGlass: Bool
     @State private var hoveredID: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
             searchHeader
             Divider()
+                .opacity(0.25)
             contentList
             Divider()
+                .opacity(0.25)
             footerBar
         }
-        .frame(width: 560, height: 420)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onAppear {
-            isSearchFocused = true
-        }
-        .onChange(of: viewModel.focusTrigger) { _, _ in
-            isSearchFocused = true
-        }
+        .frame(
+            width: HistoryPanelLayout.contentWidth,
+            height: HistoryPanelLayout.contentHeight
+        )
+        .modifier(
+            FallbackSurfaceModifier(
+                enabled: !usesSystemGlass,
+                cornerRadius: HistoryPanelLayout.cornerRadius
+            )
+        )
     }
 
     private var searchHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.secondary)
+                .frame(width: 24)
 
-            TextField("Search clipboard history...", text: $viewModel.searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .focused($isSearchFocused)
+            HistorySearchField(
+                text: $viewModel.searchQuery,
+                focusGeneration: viewModel.focusTrigger
+            )
 
             if !viewModel.searchQuery.isEmpty {
                 Button {
                     viewModel.searchQuery = ""
-                    isSearchFocused = true
+                    viewModel.requestSearchFocus()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 16))
+                        .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
                 .help("Clear search")
+                .accessibilityLabel("Clear search")
             }
 
             Text("\(viewModel.items.count)")
-                .font(.caption.monospacedDigit())
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.quaternary.opacity(0.6), in: Capsule())
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.primary.opacity(0.08), in: Capsule())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 18)
+        .frame(height: 60)
     }
 
     @ViewBuilder
@@ -65,22 +72,22 @@ struct HistoryPopupView: View {
         if viewModel.items.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: viewModel.searchQuery.isEmpty ? "clipboard" : "magnifyingglass")
-                    .font(.system(size: 28))
+                    .font(.system(size: 26))
                     .foregroundStyle(.tertiary)
                 Text(viewModel.searchQuery.isEmpty ? "No clipboard history yet" : "No matching items")
-                    .font(.headline)
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                 if viewModel.searchQuery.isEmpty {
                     Text("Copy text, images, or files to start capturing.")
-                        .font(.caption)
+                        .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 4) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 2) {
                         ForEach(viewModel.items) { item in
                             HistoryItemRow(
                                 item: item,
@@ -103,7 +110,8 @@ struct HistoryPopupView: View {
                             }
                         }
                     }
-                    .padding(8)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 }
                 .onChange(of: viewModel.selectedItemID) { _, newID in
                     if let newID {
@@ -117,36 +125,53 @@ struct HistoryPopupView: View {
     }
 
     private var footerBar: some View {
-        HStack {
+        HStack(spacing: 16) {
             if let statusMessage = viewModel.statusMessage {
                 Text(statusMessage)
-                    .font(.caption)
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.orange)
                     .lineLimit(1)
             } else {
-                HStack(spacing: 12) {
-                    hintLabel("↑↓", "Move")
-                    hintLabel("↩", "Paste")
-                    hintLabel("⌘⌫", "Delete")
-                    hintLabel("Esc", "Close")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                hintLabel("↑↓", "Move")
+                hintLabel("↩", "Paste")
+                hintLabel("⌘⌫", "Delete")
             }
             Spacer()
+            hintLabel("⎋", "Close")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 18)
+        .frame(height: 30)
+        .foregroundStyle(.secondary)
     }
 
     private func hintLabel(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Text(key)
-                .font(.caption2.weight(.semibold))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
                 .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                .padding(.vertical, 2)
+                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             Text(label)
+                .font(.system(size: 11))
+        }
+    }
+}
+
+private struct FallbackSurfaceModifier: ViewModifier {
+    let enabled: Bool
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
+                )
+        } else {
+            content
         }
     }
 }
@@ -161,17 +186,17 @@ private struct HistoryItemRow: View {
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             leadingPreview
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.displayTitle)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(item.kind == .text ? 2 : 1)
                     .truncationMode(.tail)
 
                 Text(item.displaySubtitle)
-                    .font(.caption)
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -180,18 +205,19 @@ private struct HistoryItemRow: View {
             if isHovered || isSelected {
                 Button(action: onDelete) {
                     Image(systemName: "trash")
-                        .font(.caption)
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .help("Delete item (⌘⌫)")
             }
             Text(relativeTime(from: item.createdAt))
-                .font(.caption2.monospacedDigit())
+                .font(.system(size: 11, design: .rounded))
+                .monospacedDigit()
                 .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(rowBackground)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
@@ -208,10 +234,10 @@ private struct HistoryItemRow: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: 36, height: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(.separator, lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
                     )
             } else {
                 iconBadge(systemName: "photo")
@@ -220,8 +246,9 @@ private struct HistoryItemRow: View {
             if let fileIcon {
                 Image(nsImage: fileIcon)
                     .resizable()
+                    .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 32, height: 32)
+                    .frame(width: 34, height: 34)
             } else {
                 iconBadge(systemName: "doc.on.doc")
             }
@@ -230,23 +257,25 @@ private struct HistoryItemRow: View {
 
     private func iconBadge(systemName: String) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 15))
+            .font(.system(size: 15, weight: .medium))
             .foregroundStyle(.secondary)
             .frame(width: 36, height: 36)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
+    @ViewBuilder
     private var rowBackground: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(
-                isSelected
-                    ? Color.accentColor.opacity(0.22)
-                    : (isHovered ? Color.primary.opacity(0.06) : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
-            )
+        if isSelected {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.accentColor.opacity(0.22))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
+                )
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.primary.opacity(0.06))
+        }
     }
 
     private func relativeTime(from date: Date) -> String {

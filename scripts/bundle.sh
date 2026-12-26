@@ -32,10 +32,18 @@ ICON_PATH="${ROOT_DIR}/Sources/ClipsterApp/Resources/AppIcon.icon"
 
 cd "${ROOT_DIR}"
 
-echo "Building Clipster (${CONFIG})..."
-swift build -c "${CONFIG}" ${SWIFT_BUILD_ARGS:-}
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+PLATFORM_LINKER_FLAGS=(
+    -Xlinker -platform_version
+    -Xlinker macos
+    -Xlinker 14.0
+    -Xlinker "${SDK_VERSION}"
+)
 
-BIN_DIR="$(swift build -c "${CONFIG}" --show-bin-path ${SWIFT_BUILD_ARGS:-})"
+echo "Building Clipster (${CONFIG}, macOS SDK ${SDK_VERSION})..."
+swift build -c "${CONFIG}" "${PLATFORM_LINKER_FLAGS[@]}" ${SWIFT_BUILD_ARGS:-}
+
+BIN_DIR="$(swift build -c "${CONFIG}" --show-bin-path "${PLATFORM_LINKER_FLAGS[@]}" ${SWIFT_BUILD_ARGS:-})"
 BIN_PATH="${BIN_DIR}/Clipster"
 
 if [[ ! -f "${BIN_PATH}" ]]; then
