@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/app-icon.png" alt="Clipster App Icon" width="112" height="112" />
+  <img src="docs/assets/app-icon.png" alt="Clipster App Icon" width="112" height="112" />
 
   <h1>Clipster</h1>
 
@@ -13,6 +13,7 @@
   </p>
 
   <p>
+    <a href="https://tsndr.github.io/clipster/">Website</a> &middot;
     <a href="#features">Features</a> &middot;
     <a href="#screenshots">Screenshots</a> &middot;
     <a href="#installation">Installation</a> &middot;
@@ -23,9 +24,9 @@
   <br />
 
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/history-popup-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/history-popup-light.png" />
-    <img src="assets/history-popup-light.png" alt="Clipster floating clipboard history popup" width="680" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/history-popup-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/history-popup-light.png" />
+    <img src="docs/assets/history-popup-light.png" alt="Clipster floating clipboard history popup" width="680" />
   </picture>
 </div>
 
@@ -47,18 +48,18 @@
   <tr>
     <td align="center" width="61%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/history-search-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="assets/history-search-light.png" />
-        <img src="assets/history-search-light.png" alt="Clipster instant search filtering images and files" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/history-search-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/history-search-light.png" />
+        <img src="docs/assets/history-search-light.png" alt="Clipster instant search filtering images and files" width="100%" />
       </picture>
       <br />
       <sub><b>Instant Search</b>: Filter across text, images, and copied files in real time.</sub>
     </td>
     <td align="center" width="39%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/menubar-dropdown-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="assets/menubar-dropdown-light.png" />
-        <img src="assets/menubar-dropdown-light.png" alt="Clipster menu bar popover and settings" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/menubar-dropdown-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/menubar-dropdown-light.png" />
+        <img src="docs/assets/menubar-dropdown-light.png" alt="Clipster menu bar popover and settings" width="100%" />
       </picture>
       <br />
       <sub><b>Menu Bar Popover</b>: Configure history limits, shortcuts, and auto-paste.</sub>
