@@ -8,11 +8,15 @@ public enum ClipboardItemKind: String, Codable, Sendable, CaseIterable {
 }
 
 public struct ClipboardItem: Identifiable, Equatable, Sendable {
+    private static let maxDisplayTitleCharacters = 300
+    private static let maxLeadingWhitespaceScanCharacters = 4_096
+
     public let id: UUID
     public let kind: ClipboardItemKind
     public let createdAt: Date
     public let contentHash: String
     public let textContent: String?
+    public let textCharacterCount: Int?
     public let blobFilename: String?
     public let thumbnailFilename: String?
     public let filePaths: [String]
@@ -20,6 +24,8 @@ public struct ClipboardItem: Identifiable, Equatable, Sendable {
     public let imageHeight: Int?
     public let searchableText: String
     public let sourceAppBundleID: String?
+    public let displayTitle: String
+    public let displaySubtitle: String
 
     public init(
         id: UUID = UUID(),
@@ -27,12 +33,14 @@ public struct ClipboardItem: Identifiable, Equatable, Sendable {
         createdAt: Date = Date(),
         contentHash: String,
         textContent: String? = nil,
+        textPreview: String? = nil,
+        textCharacterCount: Int? = nil,
         blobFilename: String? = nil,
         thumbnailFilename: String? = nil,
         filePaths: [String] = [],
         imageWidth: Int? = nil,
         imageHeight: Int? = nil,
-        searchableText: String,
+        searchableText: String = "",
         sourceAppBundleID: String? = nil
     ) {
         self.id = id
@@ -40,6 +48,10 @@ public struct ClipboardItem: Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.contentHash = contentHash
         self.textContent = textContent
+        let resolvedCharCount: Int? = kind == .text
+            ? (textCharacterCount ?? textContent?.count ?? textPreview?.count ?? 0)
+            : nil
+        self.textCharacterCount = resolvedCharCount
         self.blobFilename = blobFilename
         self.thumbnailFilename = thumbnailFilename
         self.filePaths = filePaths
@@ -47,16 +59,30 @@ public struct ClipboardItem: Identifiable, Equatable, Sendable {
         self.imageHeight = imageHeight
         self.searchableText = searchableText
         self.sourceAppBundleID = sourceAppBundleID
+        self.displayTitle = Self.makeDisplayTitle(
+            kind: kind,
+            text: textPreview ?? textContent,
+            filePaths: filePaths,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight
+        )
+        self.displaySubtitle = Self.makeDisplaySubtitle(
+            kind: kind,
+            textCharacterCount: resolvedCharCount,
+            filePaths: filePaths
+        )
     }
 
-    public var displayTitle: String {
+    private static func makeDisplayTitle(
+        kind: ClipboardItemKind,
+        text: String?,
+        filePaths: [String],
+        imageWidth: Int?,
+        imageHeight: Int?
+    ) -> String {
         switch kind {
         case .text:
-            let trimmed = (textContent ?? "")
-                .replacingOccurrences(of: "\r\n", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "(Whitespace)" : trimmed
+            return makeTextDisplayTitle(from: text ?? "")
         case .image:
             if let w = imageWidth, let h = imageHeight {
                 return "Image (\(w)x\(h))"
@@ -72,10 +98,51 @@ public struct ClipboardItem: Identifiable, Equatable, Sendable {
         }
     }
 
-    public var displaySubtitle: String {
+    private static func makeTextDisplayTitle(from text: String) -> String {
+        guard !text.isEmpty else { return "(Whitespace)" }
+
+        var index = text.startIndex
+        var scannedWhitespace = 0
+        while index < text.endIndex, scannedWhitespace < maxLeadingWhitespaceScanCharacters {
+            let ch = text[index]
+            if !ch.isWhitespace && !ch.isNewline {
+                break
+            }
+            index = text.index(after: index)
+            scannedWhitespace += 1
+        }
+        guard index < text.endIndex, scannedWhitespace < maxLeadingWhitespaceScanCharacters else {
+            return "(Whitespace)"
+        }
+
+        var result = ""
+        result.reserveCapacity(min(text.utf8.count, maxDisplayTitleCharacters))
+        var collected = 0
+        while index < text.endIndex, collected < maxDisplayTitleCharacters {
+            let ch = text[index]
+            if ch == "\r\n" || ch == "\n" || ch == "\r" {
+                result.append(" ")
+            } else {
+                result.append(ch)
+            }
+            index = text.index(after: index)
+            collected += 1
+        }
+
+        while let last = result.last, last.isWhitespace || last.isNewline {
+            result.removeLast()
+        }
+        return result.isEmpty ? "(Whitespace)" : result
+    }
+
+    private static func makeDisplaySubtitle(
+        kind: ClipboardItemKind,
+        textCharacterCount: Int?,
+        filePaths: [String]
+    ) -> String {
         switch kind {
         case .text:
-            let count = textContent?.count ?? 0
+            let count = textCharacterCount ?? 0
             return "\(count) \(count == 1 ? "char" : "chars")"
         case .image:
             return "PNG Image"
@@ -93,6 +160,11 @@ public enum ClipboardPayload: Equatable, Sendable {
     case image(pngData: Data, thumbnailData: Data?, width: Int, height: Int)
     case files([String])
 
+    private static let textPrefix = Array("text:".utf8)
+    private static let imagePrefix = Array("image:".utf8)
+    private static let filesPrefix = Array("files:".utf8)
+    private static let zeroByte: [UInt8] = [0]
+
     public var kind: ClipboardItemKind {
         switch self {
         case .text: return .text
@@ -105,16 +177,21 @@ public enum ClipboardPayload: Equatable, Sendable {
         var hasher = SHA256()
         switch self {
         case .text(let string):
-            hasher.update(data: Data("text:".utf8))
-            hasher.update(data: Data(string.utf8))
+            hasher.update(data: Self.textPrefix)
+            var copy = string
+            copy.withUTF8 { buffer in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+            }
         case .image(let pngData, _, _, _):
-            hasher.update(data: Data("image:".utf8))
+            hasher.update(data: Self.imagePrefix)
             hasher.update(data: pngData)
         case .files(let paths):
-            hasher.update(data: Data("files:".utf8))
-            for path in paths.sorted() {
-                hasher.update(data: Data(path.utf8))
-                hasher.update(data: Data([0]))
+            hasher.update(data: Self.filesPrefix)
+            for var path in paths.sorted() {
+                path.withUTF8 { buffer in
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+                }
+                hasher.update(data: Self.zeroByte)
             }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()

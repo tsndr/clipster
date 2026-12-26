@@ -4,7 +4,6 @@ import SwiftUI
 
 struct HistoryPopupView: View {
     @Bindable var viewModel: HistoryViewModel
-    let focusTrigger: Int
     @FocusState private var isSearchFocused: Bool
     @State private var hoveredID: UUID?
 
@@ -22,7 +21,7 @@ struct HistoryPopupView: View {
         .onAppear {
             isSearchFocused = true
         }
-        .onChange(of: focusTrigger) { _, _ in
+        .onChange(of: viewModel.focusTrigger) { _, _ in
             isSearchFocused = true
         }
     }
@@ -85,13 +84,20 @@ struct HistoryPopupView: View {
                         ForEach(viewModel.items) { item in
                             HistoryItemRow(
                                 item: item,
-                                thumbnail: viewModel.thumbnailImage(for: item),
+                                thumbnail: viewModel.cachedThumbnail(for: item),
+                                fileIcon: viewModel.cachedFileIcon(for: item),
                                 isSelected: viewModel.selectedItemID == item.id,
                                 isHovered: hoveredID == item.id,
                                 onSelect: { viewModel.activate(item) },
                                 onDelete: { viewModel.delete(item) }
                             )
                             .id(item.id)
+                            .task(id: item.id) {
+                                await viewModel.loadMediaIfNeeded(for: item)
+                            }
+                            .onAppear {
+                                viewModel.loadMoreIfNeeded(for: item)
+                            }
                             .onHover { hovering in
                                 hoveredID = hovering ? item.id : (hoveredID == item.id ? nil : hoveredID)
                             }
@@ -148,6 +154,7 @@ struct HistoryPopupView: View {
 private struct HistoryItemRow: View {
     let item: ClipboardItem
     let thumbnail: NSImage?
+    let fileIcon: NSImage?
     let isSelected: Bool
     let isHovered: Bool
     let onSelect: () -> Void
@@ -210,8 +217,8 @@ private struct HistoryItemRow: View {
                 iconBadge(systemName: "photo")
             }
         case .files:
-            if let first = item.filePaths.first, FileManager.default.fileExists(atPath: first) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: first))
+            if let fileIcon {
+                Image(nsImage: fileIcon)
                     .resizable()
                     .scaledToFit()
                     .frame(width: 32, height: 32)

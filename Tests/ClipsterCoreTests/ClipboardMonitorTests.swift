@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import ClipsterCore
@@ -155,5 +156,95 @@ final class ClipboardMonitorTests: XCTestCase {
 
         let items = try store.fetchItems()
         XCTAssertEqual(items.map(\.textContent), ["three", "two"])
+    }
+
+    func testAsyncCapturePreservesOrderAndUpdatesLimitDynamically() async throws {
+        let monitor = ClipboardMonitor(pasteboard: mockPB, store: store, settingsStore: settingsStore)
+
+        var recordedTexts: [String] = []
+        monitor.onItemRecorded = { item in
+            if let text = item.textContent {
+                recordedTexts.append(text)
+            }
+        }
+
+        settingsStore.save(AppSettings(maxHistoryItems: 2))
+
+        mockPB.setSnapshot(types: ["public.utf8-plain-text"], plainText: "first")
+        _ = await monitor.pollOnceAsync()
+        mockPB.setSnapshot(types: ["public.utf8-plain-text"], plainText: "second")
+        _ = await monitor.pollOnceAsync()
+        mockPB.setSnapshot(types: ["public.utf8-plain-text"], plainText: "third")
+        _ = await monitor.pollOnceAsync()
+
+        XCTAssertEqual(recordedTexts, ["first", "second", "third"])
+        let stored = try store.fetchItems()
+        XCTAssertEqual(stored.map(\.textContent), ["third", "second"])
+    }
+
+    func testSystemPasteboardSkipsDataFetchForIgnoredTypesAndServesLazyTIFF() throws {
+        let pb = NSPasteboard(name: NSPasteboard.Name("clipster.test.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+
+        final class TrackingProvider: NSObject, NSPasteboardItemDataProvider {
+            var requestedTypes: [NSPasteboard.PasteboardType] = []
+
+            func pasteboard(
+                _ pasteboard: NSPasteboard?,
+                item: NSPasteboardItem,
+                provideDataForType type: NSPasteboard.PasteboardType
+            ) {
+                requestedTypes.append(type)
+                if type == .string {
+                    item.setString("secret-password", forType: .string)
+                }
+            }
+        }
+
+        let client = SystemPasteboardClient(pasteboard: pb)
+
+        // Ignored type must be rejected before requesting lazy string payload.
+        pb.clearContents()
+        let concealedItem = NSPasteboardItem()
+        let provider = TrackingProvider()
+        concealedItem.setDataProvider(provider, forTypes: [.string])
+        concealedItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        XCTAssertTrue(pb.writeObjects([concealedItem]))
+
+        XCTAssertNil(client.readSnapshot(ignoringTypes: ClipboardMonitor.ignoredTypes))
+        XCTAssertTrue(provider.requestedTypes.isEmpty)
+
+        // Image write must expose PNG, internal marker, and lazy TIFF on demand.
+        let png = makeTestPNG(width: 8, height: 6, color: (10, 90, 180))
+        XCTAssertNotNil(client.write(.image(png)))
+
+        let writtenTypes = Set((pb.types ?? []).map(\.rawValue))
+        XCTAssertTrue(writtenTypes.contains(NSPasteboard.PasteboardType.png.rawValue))
+        XCTAssertTrue(writtenTypes.contains(NSPasteboard.PasteboardType.tiff.rawValue))
+        XCTAssertTrue(writtenTypes.contains(PasteboardMarker.internalType))
+        XCTAssertEqual(pb.data(forType: .png), png)
+        let lazyTIFF = pb.data(forType: .tiff)
+        XCTAssertNotNil(lazyTIFF)
+        XCTAssertFalse(lazyTIFF?.isEmpty ?? true)
+    }
+
+    func testImageProcessorReusesValidPNGAndDownsamplesFallback() throws {
+        let png = makeTestPNG(width: 20, height: 10, color: (200, 50, 30))
+        let processedPNG = try XCTUnwrap(ImageProcessor.process(rawData: png))
+        XCTAssertEqual(processedPNG.pngData, png)
+        XCTAssertEqual(processedPNG.width, 20)
+        XCTAssertEqual(processedPNG.height, 10)
+        XCTAssertNotNil(processedPNG.thumbnailData)
+
+        let nsImage = try XCTUnwrap(NSImage(data: png))
+        let tiff = try XCTUnwrap(nsImage.tiffRepresentation)
+        let processedTIFF = try XCTUnwrap(ImageProcessor.process(rawData: tiff))
+        XCTAssertEqual(processedTIFF.width, 20)
+        XCTAssertEqual(processedTIFF.height, 10)
+        XCTAssertNotEqual(processedTIFF.pngData, tiff)
+
+        let largePNG = makeTestPNG(width: 256, height: 128, color: (10, 20, 30))
+        let thumbCG = try XCTUnwrap(ImageProcessor.makeThumbnailCGImage(from: largePNG, maxPixelSize: 64))
+        XCTAssertLessThanOrEqual(max(thumbCG.width, thumbCG.height), 64)
     }
 }

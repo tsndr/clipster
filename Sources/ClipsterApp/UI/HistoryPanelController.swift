@@ -19,7 +19,6 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
     private var viewModel: HistoryViewModel?
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
-    private var focusTrigger = 0
 
     init(
         store: HistoryStore,
@@ -50,8 +49,6 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
 
         let panel = ensurePanel()
         viewModel?.prepareForDisplay()
-        focusTrigger += 1
-        updateHostingView()
         positionPanel(panel)
 
         NSApp.activate(ignoringOtherApps: true)
@@ -105,18 +102,8 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
         newPanel.delegate = self
 
         self.panel = newPanel
-        updateHostingView()
+        newPanel.contentView = NSHostingView(rootView: HistoryPopupView(viewModel: vm))
         return newPanel
-    }
-
-    private func updateHostingView() {
-        guard let panel, let viewModel else { return }
-        let rootView = HistoryPopupView(viewModel: viewModel, focusTrigger: focusTrigger)
-        if let hosting = panel.contentView as? NSHostingView<HistoryPopupView> {
-            hosting.rootView = rootView
-        } else {
-            panel.contentView = NSHostingView(rootView: rootView)
-        }
     }
 
     private func positionPanel(_ panel: NSPanel) {
@@ -163,13 +150,12 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
 
             switch outcome {
             case .pasted:
-                self.viewModel?.reload()
+                break
             case .copiedOnly:
                 self.removeKeyMonitor()
                 self.panel?.orderOut(nil)
                 NSApp.deactivate()
                 targetApp?.activate()
-                self.viewModel?.reload()
             case .failed(let error):
                 switch error {
                 case .missingFiles:

@@ -96,6 +96,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
         )
 
         try executeRaw("PRAGMA journal_mode = WAL;")
+        try executeRaw("PRAGMA synchronous = NORMAL;")
         try executeRaw("PRAGMA foreign_keys = ON;")
         try executeRaw("PRAGMA busy_timeout = 5000;")
     }

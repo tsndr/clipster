@@ -167,6 +167,121 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual((dbAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
         XCTAssertEqual((blobAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
+
+    func testLightweightFetchAndOnDemandTextLoading() throws {
+        let store = try HistoryStore(directory: tempDir)
+        let longText = "Header line\r\n" + String(repeating: "x", count: 2_500)
+        let recorded = try store.record(payload: .text(longText), createdAt: Date(timeIntervalSince1970: 100))
+
+        let lightweight = try store.fetchItems(includeFullText: false)
+        XCTAssertEqual(lightweight.count, 1)
+        let item = try XCTUnwrap(lightweight.first)
+        XCTAssertEqual(item.id, recorded.id)
+        XCTAssertNil(item.textContent)
+        XCTAssertEqual(item.textCharacterCount, longText.count)
+        XCTAssertEqual(item.displaySubtitle, "\(longText.count) chars")
+        XCTAssertLessThanOrEqual(item.displayTitle.count, 300)
+        XCTAssertTrue(item.displayTitle.hasPrefix("Header line "))
+        XCTAssertEqual(store.loadTextContent(id: item.id), longText)
+    }
+
+    func testSchemaMigrationFromV1ToV2AndQueryPlan() throws {
+        let dbPath = tempDir.appendingPathComponent("history.sqlite").path
+        do {
+            let legacyDB = try SQLiteDatabase(path: dbPath)
+            try legacyDB.executeRaw(
+                """
+                CREATE TABLE items (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    content_hash TEXT NOT NULL UNIQUE,
+                    text_content TEXT,
+                    blob_filename TEXT,
+                    thumbnail_filename TEXT,
+                    file_paths_json TEXT,
+                    image_width INTEGER,
+                    image_height INTEGER,
+                    searchable_text TEXT NOT NULL,
+                    source_app_bundle_id TEXT
+                );
+                CREATE INDEX idx_items_created_at ON items(created_at DESC);
+                CREATE INDEX idx_items_content_hash ON items(content_hash);
+                PRAGMA user_version = 1;
+                """
+            )
+            let legacyID = UUID().uuidString
+            try legacyDB.execute(
+                """
+                INSERT INTO items (
+                    id, kind, created_at, content_hash, text_content, searchable_text
+                ) VALUES (?, 'text', 100.0, 'legacy-hash', 'Migrated Note', 'Migrated Note');
+                """,
+                bindings: [.text(legacyID)]
+            )
+        }
+
+        let store = try HistoryStore(directory: tempDir)
+        let searched = try store.fetchItems(query: "migrated", includeFullText: false)
+        XCTAssertEqual(searched.count, 1)
+        XCTAssertEqual(searched[0].displayTitle, "Migrated Note")
+        XCTAssertEqual(searched[0].displaySubtitle, "13 chars")
+
+        let verifyDB = try SQLiteDatabase(path: dbPath)
+        XCTAssertEqual(try verifyDB.query("PRAGMA user_version;").first?.int(at: 0), 2)
+
+        let indexes = try verifyDB.query("PRAGMA index_list(items);").compactMap { $0.string(at: 1) }
+        XCTAssertFalse(indexes.contains("idx_items_content_hash"))
+        XCTAssertTrue(indexes.contains("idx_items_created_at"))
+
+        let searchableStored = try verifyDB.query("SELECT searchable_text FROM items LIMIT 1;").first?.string(at: 0)
+        XCTAssertEqual(searchableStored, "")
+
+        let planDetails = try verifyDB.query(
+            "EXPLAIN QUERY PLAN SELECT id FROM items ORDER BY created_at DESC, rowid DESC LIMIT 100;"
+        ).compactMap { $0.string(at: 3) }.joined(separator: " ")
+        XCTAssertFalse(planDetails.localizedCaseInsensitiveContains("TEMP B-TREE"), "Unexpected temp sort: \(planDetails)")
+    }
+
+    func testBatchTrimExceedingChunkSize() throws {
+        let store = try HistoryStore(directory: tempDir)
+        for i in 1...600 {
+            try store.record(
+                payload: .text("entry-\(i)"),
+                maxItems: 1_000,
+                createdAt: Date(timeIntervalSince1970: Double(i))
+            )
+        }
+        XCTAssertEqual(try store.count(), 600)
+
+        try store.trim(maxItems: 5)
+        let remaining = try store.fetchItems()
+        XCTAssertEqual(remaining.map(\.textContent), ["entry-600", "entry-599", "entry-598", "entry-597", "entry-596"])
+    }
+
+    func testDisplayTitleBoundsAndWhitespaceHandling() {
+        let whitespaceOnly = ClipboardItem(
+            kind: .text,
+            contentHash: "h1",
+            textContent: "   \n\t\r\n   "
+        )
+        XCTAssertEqual(whitespaceOnly.displayTitle, "(Whitespace)")
+
+        let multiline = ClipboardItem(
+            kind: .text,
+            contentHash: "h2",
+            textContent: "  first\r\nsecond\nthird  "
+        )
+        XCTAssertEqual(multiline.displayTitle, "first second third")
+
+        let huge = ClipboardItem(
+            kind: .text,
+            contentHash: "h3",
+            textContent: String(repeating: "a", count: 5_000)
+        )
+        XCTAssertEqual(huge.displayTitle.count, 300)
+        XCTAssertEqual(huge.displaySubtitle, "5000 chars")
+    }
 }
 
 func makeTestPNG(width: Int, height: Int, color: (UInt8, UInt8, UInt8)) -> Data {

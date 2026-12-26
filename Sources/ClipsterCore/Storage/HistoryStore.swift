@@ -5,9 +5,13 @@ public final class HistoryStore: @unchecked Sendable {
     public let blobsDirectory: URL
     public let databaseURL: URL
 
+    private static let previewCharacterLimit = 1_024
+
     private let db: SQLiteDatabase
     private let lock = NSLock()
     private let fileManager = FileManager.default
+    private let jsonEncoder = JSONEncoder()
+    private let jsonDecoder = JSONDecoder()
 
     public static func defaultStorageDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -52,25 +56,28 @@ public final class HistoryStore: @unchecked Sendable {
         var filesToDelete: [String] = []
         let recordedItem: ClipboardItem = try lock.withLock {
             if let existing = try findByHashLocked(hash) {
-                try db.execute(
-                    """
-                    UPDATE items
-                    SET created_at = ?, source_app_bundle_id = COALESCE(?, source_app_bundle_id)
-                    WHERE id = ?;
-                    """,
-                    bindings: [
-                        .double(timestamp),
-                        sourceAppBundleID.map { .text($0) } ?? .null,
-                        .text(existing.id.uuidString)
-                    ]
-                )
-                filesToDelete = try trimLocked(maxItems: clampedLimit)
+                try db.inTransaction {
+                    try db.execute(
+                        """
+                        UPDATE items
+                        SET created_at = ?, source_app_bundle_id = COALESCE(?, source_app_bundle_id)
+                        WHERE id = ?;
+                        """,
+                        bindings: [
+                            .double(timestamp),
+                            sourceAppBundleID.map { .text($0) } ?? .null,
+                            .text(existing.id.uuidString)
+                        ]
+                    )
+                    filesToDelete = try trimLocked(maxItems: clampedLimit)
+                }
                 return ClipboardItem(
                     id: existing.id,
                     kind: existing.kind,
                     createdAt: createdAt,
                     contentHash: existing.contentHash,
                     textContent: existing.textContent,
+                    textCharacterCount: existing.textCharacterCount,
                     blobFilename: existing.blobFilename,
                     thumbnailFilename: existing.thumbnailFilename,
                     filePaths: existing.filePaths,
@@ -83,6 +90,7 @@ public final class HistoryStore: @unchecked Sendable {
 
             let id = UUID()
             var textContent: String?
+            var textCharCount: Int?
             var blobFilename: String?
             var thumbnailFilename: String?
             var filePaths: [String] = []
@@ -92,6 +100,7 @@ public final class HistoryStore: @unchecked Sendable {
             switch payload {
             case .text(let string):
                 textContent = string
+                textCharCount = string.count
             case .image(let pngData, let thumbData, let width, let height):
                 let fullFile = "\(id.uuidString).png"
                 try writeBlobLocked(pngData, filename: fullFile)
@@ -107,20 +116,21 @@ public final class HistoryStore: @unchecked Sendable {
                 filePaths = paths
             }
 
-            let searchableText = payload.makeSearchableText()
+            // Avoid duplicating text_content in searchable_text for text items.
+            let searchableText = payload.kind == .text ? "" : payload.makeSearchableText()
             let filePathsJSON: String? = filePaths.isEmpty
                 ? nil
-                : String(data: try JSONEncoder().encode(filePaths), encoding: .utf8)
+                : String(data: try jsonEncoder.encode(filePaths), encoding: .utf8)
 
             do {
                 try db.inTransaction {
                     try db.execute(
                         """
                         INSERT INTO items (
-                            id, kind, created_at, content_hash, text_content,
+                            id, kind, created_at, content_hash, text_content, text_char_count,
                             blob_filename, thumbnail_filename, file_paths_json,
                             image_width, image_height, searchable_text, source_app_bundle_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         bindings: [
                             .text(id.uuidString),
@@ -128,6 +138,7 @@ public final class HistoryStore: @unchecked Sendable {
                             .double(timestamp),
                             .text(hash),
                             textContent.map { .text($0) } ?? .null,
+                            textCharCount.map { .integer(Int64($0)) } ?? .null,
                             blobFilename.map { .text($0) } ?? .null,
                             thumbnailFilename.map { .text($0) } ?? .null,
                             filePathsJSON.map { .text($0) } ?? .null,
@@ -151,6 +162,7 @@ public final class HistoryStore: @unchecked Sendable {
                 createdAt: createdAt,
                 contentHash: hash,
                 textContent: textContent,
+                textCharacterCount: textCharCount,
                 blobFilename: blobFilename,
                 thumbnailFilename: thumbnailFilename,
                 filePaths: filePaths,
@@ -167,20 +179,31 @@ public final class HistoryStore: @unchecked Sendable {
         return recordedItem
     }
 
-    public func fetchItems(query: String = "", limit: Int = AppSettings.maxHistoryItemsLimit) throws -> [ClipboardItem] {
+    public func fetchItems(
+        query: String = "",
+        limit: Int = AppSettings.maxHistoryItemsLimit,
+        includeFullText: Bool = true
+    ) throws -> [ClipboardItem] {
         let tokens = query
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
             .map { String($0).lowercased() }
+
+        let textColumn = includeFullText
+            ? "text_content"
+            : "SUBSTR(text_content, 1, \(Self.previewCharacterLimit))"
+        let selectColumns = """
+            id, kind, created_at, content_hash, \(textColumn), text_char_count,
+            blob_filename, thumbnail_filename, file_paths_json,
+            image_width, image_height, source_app_bundle_id
+            """
 
         return try lock.withLock {
             let rows: [SQLiteRow]
             if tokens.isEmpty {
                 rows = try db.query(
                     """
-                    SELECT id, kind, created_at, content_hash, text_content,
-                           blob_filename, thumbnail_filename, file_paths_json,
-                           image_width, image_height, searchable_text, source_app_bundle_id
+                    SELECT \(selectColumns)
                     FROM items
                     ORDER BY created_at DESC, rowid DESC
                     LIMIT ?;
@@ -188,7 +211,8 @@ public final class HistoryStore: @unchecked Sendable {
                     bindings: [.integer(Int64(max(1, limit)))]
                 )
             } else {
-                let whereClauses = tokens.map { _ in "LOWER(searchable_text) LIKE ? ESCAPE '\\'" }
+                let searchExpr = "LOWER(CASE WHEN kind = 'text' THEN COALESCE(text_content, '') ELSE searchable_text END)"
+                let whereClauses = tokens.map { _ in "\(searchExpr) LIKE ? ESCAPE '\\'" }
                     .joined(separator: " AND ")
                 var bindings: [SQLiteValue] = tokens.map { token in
                     .text("%\(escapeLikePattern(token))%")
@@ -196,9 +220,7 @@ public final class HistoryStore: @unchecked Sendable {
                 bindings.append(.integer(Int64(max(1, limit))))
                 rows = try db.query(
                     """
-                    SELECT id, kind, created_at, content_hash, text_content,
-                           blob_filename, thumbnail_filename, file_paths_json,
-                           image_width, image_height, searchable_text, source_app_bundle_id
+                    SELECT \(selectColumns)
                     FROM items
                     WHERE \(whereClauses)
                     ORDER BY created_at DESC, rowid DESC
@@ -207,7 +229,17 @@ public final class HistoryStore: @unchecked Sendable {
                     bindings: bindings
                 )
             }
-            return rows.compactMap(mapRow)
+            return rows.compactMap { mapRow($0, includeFullText: includeFullText) }
+        }
+    }
+
+    public func loadTextContent(id: UUID) -> String? {
+        try? lock.withLock {
+            let rows = try db.query(
+                "SELECT text_content FROM items WHERE id = ? LIMIT 1;",
+                bindings: [.text(id.uuidString)]
+            )
+            return rows.first?.string(at: 0)
         }
     }
 
@@ -297,7 +329,7 @@ public final class HistoryStore: @unchecked Sendable {
 
     private func migrate() throws {
         let versionRows = try db.query("PRAGMA user_version;")
-        let currentVersion = versionRows.first?.int(at: 0) ?? 0
+        var currentVersion = versionRows.first?.int(at: 0) ?? 0
         if currentVersion < 1 {
             try db.inTransaction {
                 try db.executeRaw(
@@ -308,6 +340,7 @@ public final class HistoryStore: @unchecked Sendable {
                         created_at REAL NOT NULL,
                         content_hash TEXT NOT NULL UNIQUE,
                         text_content TEXT,
+                        text_char_count INTEGER,
                         blob_filename TEXT,
                         thumbnail_filename TEXT,
                         file_paths_json TEXT,
@@ -316,9 +349,33 @@ public final class HistoryStore: @unchecked Sendable {
                         searchable_text TEXT NOT NULL,
                         source_app_bundle_id TEXT
                     );
-                    CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at DESC);
-                    CREATE INDEX IF NOT EXISTS idx_items_content_hash ON items(content_hash);
-                    PRAGMA user_version = 1;
+                    CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at);
+                    PRAGMA user_version = 2;
+                    """
+                )
+            }
+            currentVersion = 2
+        }
+        if currentVersion < 2 {
+            try db.inTransaction {
+                let existingColumns = try db.query("PRAGMA table_info(items);")
+                    .compactMap { $0.string(at: 1) }
+                if !existingColumns.contains("text_char_count") {
+                    try db.executeRaw("ALTER TABLE items ADD COLUMN text_char_count INTEGER;")
+                }
+                // Ascending index on created_at satisfies ORDER BY created_at DESC, rowid DESC via reverse scan.
+                try db.executeRaw(
+                    """
+                    UPDATE items
+                    SET text_char_count = LENGTH(text_content)
+                    WHERE kind = 'text' AND text_char_count IS NULL;
+                    UPDATE items
+                    SET searchable_text = ''
+                    WHERE kind = 'text' AND searchable_text != '';
+                    DROP INDEX IF EXISTS idx_items_content_hash;
+                    DROP INDEX IF EXISTS idx_items_created_at;
+                    CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at);
+                    PRAGMA user_version = 2;
                     """
                 )
             }
@@ -328,22 +385,22 @@ public final class HistoryStore: @unchecked Sendable {
     private func findByHashLocked(_ hash: String) throws -> ClipboardItem? {
         let rows = try db.query(
             """
-            SELECT id, kind, created_at, content_hash, text_content,
+            SELECT id, kind, created_at, content_hash, text_content, text_char_count,
                    blob_filename, thumbnail_filename, file_paths_json,
-                   image_width, image_height, searchable_text, source_app_bundle_id
+                   image_width, image_height, source_app_bundle_id
             FROM items
             WHERE content_hash = ?
             LIMIT 1;
             """,
             bindings: [.text(hash)]
         )
-        return rows.first.flatMap(mapRow)
+        return rows.first.flatMap { mapRow($0, includeFullText: true) }
     }
 
     private func trimLocked(maxItems: Int) throws -> [String] {
         let overflowRows = try db.query(
             """
-            SELECT id, blob_filename, thumbnail_filename
+            SELECT rowid, blob_filename, thumbnail_filename
             FROM items
             ORDER BY created_at DESC, rowid DESC
             LIMIT -1 OFFSET ?;
@@ -353,12 +410,27 @@ public final class HistoryStore: @unchecked Sendable {
         guard !overflowRows.isEmpty else { return [] }
 
         var filesToDelete: [String] = []
+        filesToDelete.reserveCapacity(overflowRows.count * 2)
+        var rowids: [Int64] = []
+        rowids.reserveCapacity(overflowRows.count)
+
         for row in overflowRows {
-            if let id = row.string(at: 0) {
-                try db.execute("DELETE FROM items WHERE id = ?;", bindings: [.text(id)])
-            }
+            if let rowid = row.int64(at: 0) { rowids.append(rowid) }
             if let b = row.string(at: 1) { filesToDelete.append(b) }
             if let t = row.string(at: 2) { filesToDelete.append(t) }
+        }
+
+        let chunkSize = 500
+        var start = 0
+        while start < rowids.count {
+            let end = min(start + chunkSize, rowids.count)
+            let chunk = rowids[start..<end]
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            try db.execute(
+                "DELETE FROM items WHERE rowid IN (\(placeholders));",
+                bindings: chunk.map { .integer($0) }
+            )
+            start = end
         }
         return filesToDelete
     }
@@ -376,38 +448,42 @@ public final class HistoryStore: @unchecked Sendable {
         try? fileManager.removeItem(at: url)
     }
 
-    private func mapRow(_ row: SQLiteRow) -> ClipboardItem? {
+    private func mapRow(_ row: SQLiteRow, includeFullText: Bool) -> ClipboardItem? {
         guard let idString = row.string(at: 0),
               let id = UUID(uuidString: idString),
               let kindRaw = row.string(at: 1),
               let kind = ClipboardItemKind(rawValue: kindRaw),
               let createdAtSec = row.double(at: 2),
-              let contentHash = row.string(at: 3),
-              let searchableText = row.string(at: 10) else {
+              let contentHash = row.string(at: 3) else {
             return nil
         }
 
         let filePaths: [String]
-        if let json = row.string(at: 7),
+        if let json = row.string(at: 8),
            let data = json.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+           let decoded = try? jsonDecoder.decode([String].self, from: data) {
             filePaths = decoded
         } else {
             filePaths = []
         }
+
+        let rawText = row.string(at: 4)
+        let textCharCount = row.int(at: 5)
 
         return ClipboardItem(
             id: id,
             kind: kind,
             createdAt: Date(timeIntervalSince1970: createdAtSec),
             contentHash: contentHash,
-            textContent: row.string(at: 4),
-            blobFilename: row.string(at: 5),
-            thumbnailFilename: row.string(at: 6),
+            textContent: includeFullText ? rawText : nil,
+            textPreview: includeFullText ? nil : rawText,
+            textCharacterCount: textCharCount,
+            blobFilename: row.string(at: 6),
+            thumbnailFilename: row.string(at: 7),
             filePaths: filePaths,
-            imageWidth: row.int(at: 8),
-            imageHeight: row.int(at: 9),
-            searchableText: searchableText,
+            imageWidth: row.int(at: 9),
+            imageHeight: row.int(at: 10),
+            searchableText: "",
             sourceAppBundleID: row.string(at: 11)
         )
     }

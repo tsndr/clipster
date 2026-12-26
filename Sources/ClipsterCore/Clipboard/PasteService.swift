@@ -77,7 +77,8 @@ public final class PasteService {
         let request: PasteboardWriteRequest
         switch item.kind {
         case .text:
-            guard let text = item.textContent, !text.isEmpty else {
+            guard let text = item.textContent ?? store.loadTextContent(id: item.id),
+                  !text.isEmpty else {
                 return .failure(.emptyContent)
             }
             request = .text(text)

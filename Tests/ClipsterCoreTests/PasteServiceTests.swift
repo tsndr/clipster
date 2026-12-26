@@ -128,4 +128,19 @@ final class PasteServiceTests: XCTestCase {
         let items = try store.fetchItems()
         XCTAssertEqual(items.map(\.id), [older.id, newer.id])
     }
+
+    func testRestoreLightweightTextItemLoadsFullTextFromStore() async throws {
+        let sender = MockPasteEventSender(trusted: true, sendResult: true)
+        let service = PasteService(pasteboard: mockPB, store: store, eventSender: sender)
+
+        let fullText = String(repeating: "clipster-", count: 300)
+        _ = try store.record(payload: .text(fullText))
+
+        let lightweightItem = try XCTUnwrap(try store.fetchItems(includeFullText: false).first)
+        XCTAssertNil(lightweightItem.textContent)
+
+        let outcome = await service.restoreAndPaste(lightweightItem, autoPaste: true)
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(mockPB.writtenRequests, [.text(fullText)])
+    }
 }
