@@ -1,0 +1,39 @@
+.DEFAULT_GOAL := help
+
+APP_NAME      := Clipster
+BUILD_DIR     := build
+DEBUG_APP     := $(BUILD_DIR)/Debug/$(APP_NAME).app
+RELEASE_APP   := $(BUILD_DIR)/$(APP_NAME).app
+INSTALL_DIR   := /Applications
+INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
+
+.PHONY: help build release test run install uninstall clean
+
+help: ## List available commands
+	@echo "Available commands:"
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+build: ## Build Debug configuration
+	./scripts/bundle.sh debug "$(DEBUG_APP)"
+
+release: ## Build Release configuration
+	./scripts/bundle.sh release "$(RELEASE_APP)"
+
+test: ## Run unit tests
+	swift test
+
+run: build ## Build Debug and launch Clipster.app
+	open "$(DEBUG_APP)"
+
+install: release ## Build Release and install to /Applications
+	codesign --verify --deep --strict "$(RELEASE_APP)"
+	rm -rf "$(INSTALLED_APP)"
+	ditto "$(RELEASE_APP)" "$(INSTALLED_APP)"
+	codesign --verify --deep --strict "$(INSTALLED_APP)"
+	@echo "Installed $(INSTALLED_APP)"
+
+uninstall: ## Remove Clipster.app from /Applications
+	rm -rf "$(INSTALLED_APP)"
+
+clean: ## Remove build artifacts
+	rm -rf "$(BUILD_DIR)" .build

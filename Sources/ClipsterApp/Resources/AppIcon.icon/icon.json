@@ -1,0 +1,55 @@
+{
+  "color-space-for-untagged-svg-colors": "display-p3",
+  "fill": {
+    "automatic-gradient": "srgb:0.14000,0.40000,0.90000,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "clip.svg",
+          "name": "Clip"
+        },
+        {
+          "glass": true,
+          "image-name": "bars.svg",
+          "name": "History Bars"
+        }
+      ],
+      "name": "Foreground Elements",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.25
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "board.svg",
+          "name": "Board",
+          "opacity": 0.38
+        }
+      ],
+      "name": "Clipboard Board",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.45
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
