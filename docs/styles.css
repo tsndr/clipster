@@ -14,6 +14,7 @@
   --accent: #0071e3;
   --accent-hover: #005ec4;
   --accent-soft: rgba(0, 113, 227, 0.10);
+  --accent-amber: #b45309;
   --badge-green-fg: #156d2c;
   --badge-green-bg: rgba(21, 109, 44, 0.12);
   --code-box-bg: #eef0f5;
@@ -46,6 +47,7 @@
     --accent: #2997ff;
     --accent-hover: #4daaff;
     --accent-soft: rgba(41, 151, 255, 0.15);
+    --accent-amber: #fbbf24;
     --badge-green-fg: #4ade80;
     --badge-green-bg: rgba(74, 222, 128, 0.14);
     --code-box-bg: #0e1017;
@@ -73,6 +75,7 @@
   --accent: #2997ff;
   --accent-hover: #4daaff;
   --accent-soft: rgba(41, 151, 255, 0.15);
+  --accent-amber: #fbbf24;
   --badge-green-fg: #4ade80;
   --badge-green-bg: rgba(74, 222, 128, 0.14);
   --code-box-bg: #0e1017;
@@ -328,17 +331,33 @@ kbd {
   font-size: 0.86rem;
 }
 
-.version-pill {
+.version-pill,
+.star-count-pill {
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 0.74rem;
   font-weight: 620;
   font-variant-numeric: tabular-nums;
+  background: rgba(128, 128, 128, 0.22);
+}
+
+.btn-primary .version-pill {
   background: rgba(255, 255, 255, 0.22);
 }
 
-.version-pill[hidden] {
+.version-pill[hidden],
+.star-count-pill[hidden] {
   display: none;
+}
+
+.star-icon {
+  color: var(--accent-amber);
+  flex-shrink: 0;
+}
+
+.btn-star:hover {
+  border-color: var(--accent-amber);
+  box-shadow: 0 6px 22px rgba(245, 185, 82, 0.2);
 }
 
 .btn-primary {

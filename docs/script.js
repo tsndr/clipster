@@ -5,6 +5,7 @@ import {
   formatReleasePresentation,
   isSafeDmgAssetName,
 } from "./lib/release-resolver.js";
+import { fetchRepoStats } from "./lib/repo-stats.js";
 
 const THEME_STORAGE_KEY = "clipster-theme";
 
@@ -277,9 +278,69 @@ export async function initLatestRelease(deps = {}) {
   return null;
 }
 
+export async function initRepoStars(deps = {}) {
+  const doc = deps.document ?? document;
+  const win = deps.window ?? (typeof window !== "undefined" ? window : null);
+  const storage = deps.storage !== undefined ? deps.storage : getCacheStorage(win);
+  const fetchImpl = deps.fetch ?? globalThis.fetch;
+  const now = deps.now ?? (() => Date.now());
+  const setTimer = deps.setTimeout ?? globalThis.setTimeout;
+  const clearTimer = deps.clearTimeout ?? globalThis.clearTimeout;
+  const AbortControllerImpl = deps.AbortController ?? globalThis.AbortController;
+  const timeoutMs = deps.timeoutMs ?? RELEASE_FETCH_TIMEOUT_MS;
+
+  const starCountBadges = Array.from(doc.querySelectorAll("[data-star-count]"));
+
+  function applyStats(stats) {
+    if (stats.stars <= 0) {
+      return;
+    }
+
+    const formattedCount = stats.stars.toLocaleString("en-US");
+    const unitLabel = stats.stars === 1 ? " star" : " stars";
+    for (const badge of starCountBadges) {
+      const valueEl =
+        typeof badge.querySelector === "function"
+          ? badge.querySelector("[data-star-count-value]")
+          : null;
+      const unitEl =
+        typeof badge.querySelector === "function"
+          ? badge.querySelector("[data-star-count-unit]")
+          : null;
+      if (valueEl) {
+        valueEl.textContent = formattedCount;
+        if (unitEl) {
+          unitEl.textContent = unitLabel;
+        }
+      } else {
+        badge.textContent = formattedCount;
+      }
+      badge.hidden = false;
+    }
+  }
+
+  const stats = await fetchRepoStats({
+    storage,
+    now,
+    fetchImpl,
+    setTimeoutImpl: setTimer,
+    clearTimeoutImpl: clearTimer,
+    AbortControllerImpl,
+    timeoutMs,
+  });
+
+  if (stats) {
+    applyStats(stats);
+    return stats;
+  }
+
+  return null;
+}
+
 if (typeof document !== "undefined" && typeof window !== "undefined") {
   initThemeToggle();
   initCopyButtons();
   initLightbox();
   initLatestRelease();
+  initRepoStars();
 }

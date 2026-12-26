@@ -40,10 +40,20 @@ import {
 } from "../lib/release-resolver.js";
 
 import {
+  REPO_API_URL,
+  REPO_STATS_CACHE_KEY,
+  REPO_STATS_CACHE_TTL_MS,
+  readCachedRepoStats,
+  resolveRepoStats,
+  writeCachedRepoStats,
+} from "../lib/repo-stats.js";
+
+import {
   effectiveTheme,
   initCopyButtons,
   initLatestRelease,
   initLightbox,
+  initRepoStars,
   initThemeToggle,
 } from "../script.js";
 
@@ -953,6 +963,135 @@ test("initLatestRelease handles cache hit, fetch success, stale fallback, 403/42
   }
 });
 
+test("repo-stats validates payloads and stores minimal cache", () => {
+  assert.equal(REPO_API_URL, "https://api.github.com/repos/tsndr/clipster");
+  assert.equal(REPO_STATS_CACHE_TTL_MS, 10 * 60 * 1000);
+
+  assert.deepEqual(resolveRepoStats({ stargazers_count: 0 }), { stars: 0 });
+  assert.deepEqual(resolveRepoStats({ stargazers_count: 42 }), { stars: 42 });
+  for (const invalid of [
+    null,
+    undefined,
+    [],
+    {},
+    { stargazers_count: -1 },
+    { stargazers_count: 1.5 },
+  ]) {
+    assert.equal(resolveRepoStats(invalid), null);
+  }
+
+  const storage = createMemoryStorage();
+  const t0 = 1_700_000_000_000;
+  assert.equal(
+    writeCachedRepoStats(storage, { stargazers_count: 33, description: "Extra raw field" }, t0),
+    true,
+  );
+  const rawStored = storage.getItem(REPO_STATS_CACHE_KEY);
+  assert.doesNotMatch(rawStored, /Extra raw field/);
+  assert.deepEqual(JSON.parse(rawStored).data, { stars: 33 });
+  assert.deepEqual(readCachedRepoStats(storage, t0 + 60_000), { stars: 33 });
+  assert.equal(readCachedRepoStats(storage, t0 + REPO_STATS_CACHE_TTL_MS), null);
+});
+
+test("initRepoStars handles 0 stars, singular/plural formatting, and fresh cache hits", async () => {
+  function createStarsDom() {
+    const valueEl = { textContent: "" };
+    const unitEl = { textContent: " stars" };
+    const starBadge = {
+      hidden: true,
+      textContent: "",
+      querySelector(sel) {
+        if (sel === "[data-star-count-value]") return valueEl;
+        if (sel === "[data-star-count-unit]") return unitEl;
+        return null;
+      },
+    };
+    const doc = {
+      querySelectorAll: (sel) => (sel === "[data-star-count]" ? [starBadge] : []),
+    };
+    return { doc, starBadge, valueEl, unitEl };
+  }
+
+  const t0 = 1_700_000_000_000;
+
+  // 0 stars keeps badge hidden
+  {
+    const dom = createStarsDom();
+    const storage = createMemoryStorage();
+    await initRepoStars({
+      document: dom.doc,
+      storage,
+      now: () => t0,
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ stargazers_count: 0 }),
+      }),
+    });
+    assert.equal(dom.starBadge.hidden, true);
+  }
+
+  // 1 star uses singular unit
+  {
+    const dom = createStarsDom();
+    const storage = createMemoryStorage();
+    await initRepoStars({
+      document: dom.doc,
+      storage,
+      now: () => t0,
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ stargazers_count: 1 }),
+      }),
+    });
+    assert.equal(dom.starBadge.hidden, false);
+    assert.equal(dom.valueEl.textContent, "1");
+    assert.equal(dom.unitEl.textContent, " star");
+  }
+
+  // Multi-thousand count formats with commas and uses fresh cache on second load
+  {
+    const dom = createStarsDom();
+    const storage = createMemoryStorage();
+    let fetchCalls = 0;
+    await initRepoStars({
+      document: dom.doc,
+      storage,
+      now: () => t0,
+      fetch: async () => {
+        fetchCalls++;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ stargazers_count: 1250 }),
+        };
+      },
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(dom.starBadge.hidden, false);
+    assert.equal(dom.valueEl.textContent, "1,250");
+    assert.equal(dom.unitEl.textContent, " stars");
+
+    const dom2 = createStarsDom();
+    await initRepoStars({
+      document: dom2.doc,
+      storage,
+      now: () => t0 + 30_000,
+      fetch: async () => {
+        fetchCalls++;
+        throw new Error("should use cache");
+      },
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(dom2.valueEl.textContent, "1,250");
+    assert.equal(dom2.starBadge.hidden, false);
+  }
+});
+
 test("site static security, integrity, and release hook checks", () => {
   const indexPath = path.join(SITE_DIR, "index.html");
   const html = fs.readFileSync(indexPath, "utf8");
@@ -982,6 +1121,7 @@ test("site static security, integrity, and release hook checks", () => {
   assert.ok(localRefs.has("theme-init.js"), "Expected theme-init.js reference");
   assert.ok(localRefs.has("lib/github-client.js"), "Expected lib/github-client.js preload");
   assert.ok(localRefs.has("lib/release-resolver.js"), "Expected lib/release-resolver.js preload");
+  assert.ok(localRefs.has("lib/repo-stats.js"), "Expected lib/repo-stats.js preload");
 
   for (const relPath of localRefs) {
     const resolved = path.resolve(SITE_DIR, relPath);
@@ -1039,6 +1179,7 @@ test("site static security, integrity, and release hook checks", () => {
     );
   }
 
+  assert.match(html, /\bdata-star-count\b/, "Missing star count badge hook");
   assert.match(html, /\brole="status"\s+aria-live="polite"/, "Missing polite live region");
   assert.match(html, /shasum -a 256 -c -- /, "Checksum command should include -- end-of-options");
   assert.doesNotMatch(html, /\u2014/, "Em dash found in docs/index.html");
