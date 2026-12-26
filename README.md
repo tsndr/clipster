@@ -14,6 +14,7 @@
 
   <p>
     <a href="https://tsndr.github.io/clipster/">Website</a> &middot;
+    <a href="https://github.com/tsndr/clipster/releases">Releases</a> &middot;
     <a href="#features">Features</a> &middot;
     <a href="#screenshots">Screenshots</a> &middot;
     <a href="#installation">Installation</a> &middot;
@@ -40,6 +41,7 @@
 - **Auto-paste with clean fallback**: Automatically pastes the selected item into your active app when Accessibility permission is granted, or copies it to the clipboard otherwise.
 - **Configurable local history**: Persists `1` to `10,000` items (default `100`) locally in SQLite with SHA-256 deduplication that promotes repeated copies to the top.
 - **Minimal menu bar control**: Adjust history size, record a custom shortcut, check Accessibility status, or hide the menu bar icon (relaunch Clipster to show it again).
+- **Built-in verified updates**: Automatically checks GitHub Releases on startup, daily in the background, and up to once per hour when opened. Downloads are verified with SHA-256, Apple Developer ID Team ID pinning, and Gatekeeper notarization checks before installing and restarting. Disabled automatically for local dev builds and Homebrew Cask installations.
 - **Privacy by default**: Skips concealed, transient, and password-manager pasteboard items and restricts local storage permissions (`0700`/`0600`).
 
 ## Screenshots
@@ -69,14 +71,26 @@
 
 ## Installation
 
+### Download Release
+
+Download `Clipster-<version>.dmg` from [GitHub Releases](https://github.com/tsndr/clipster/releases), open the disk image, and drag **Clipster.app** into `/Applications`.
+
+To verify the downloaded DMG against its published SHA-256 checksum, download the matching `.dmg.sha256` file into the same directory and run:
+
+```bash
+shasum -a 256 -c Clipster-1.0.0.dmg.sha256
+```
+
+Maintainers cutting signed and notarized releases should see [docs/RELEASING.md](docs/RELEASING.md).
+
 ### Requirements
 
-- macOS 14.0 (Sonoma) or later
-- Swift 6 / Xcode command line tools
+- macOS 14.0 (Sonoma) or later (universal binary for Apple Silicon and Intel)
+- Swift 6 / Xcode 26+ (for building from source)
 
-### Build and Install
+### Build and Install from Source
 
-Build a Release `.app` bundle and install it to `/Applications/Clipster.app`:
+Build a universal Release `.app` bundle and install it to `/Applications/Clipster.app`:
 
 ```bash
 git clone https://github.com/tsndr/clipster.git
@@ -91,9 +105,11 @@ open /Applications/Clipster.app
 | --- | --- |
 | `make build` | Build Debug `.app` bundle (`build/Debug/Clipster.app`) |
 | `make run` | Build Debug and launch `Clipster.app` |
-| `make release` | Build Release `.app` bundle (`build/Clipster.app`) |
+| `make release` | Build universal Release `.app` bundle (`build/Clipster.app`) |
+| `make package` | Build local ad-hoc universal DMG (`build/release/Clipster-0.0.0.dmg`) |
 | `make install` | Build Release, verify code signature, and install to `/Applications` |
 | `make test` | Run unit tests (`swift test`) |
+| `make test-release` | Run release pipeline contract tests (`./scripts/test-release-pipeline.sh`) |
 | `make uninstall` | Remove `/Applications/Clipster.app` |
 | `make clean` | Remove build artifacts |
 

@@ -29,21 +29,28 @@ CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 ICON_PATH="${ROOT_DIR}/Sources/ClipsterApp/Resources/AppIcon.icon"
+ENTITLEMENTS_PATH="${ROOT_DIR}/Sources/ClipsterApp/Resources/Clipster.entitlements"
 
 cd "${ROOT_DIR}"
 
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
-PLATFORM_LINKER_FLAGS=(
+BUILD_FLAGS=(
     -Xlinker -platform_version
     -Xlinker macos
     -Xlinker 14.0
     -Xlinker "${SDK_VERSION}"
 )
 
-echo "Building Clipster (${CONFIG}, macOS SDK ${SDK_VERSION})..."
-swift build -c "${CONFIG}" "${PLATFORM_LINKER_FLAGS[@]}" ${SWIFT_BUILD_ARGS:-}
+if [[ "${CONFIG}" == "release" && "${CLIPSTER_UNIVERSAL:-1}" == "1" ]]; then
+    BUILD_FLAGS+=(--arch arm64 --arch x86_64)
+    echo "Building universal Clipster (${CONFIG}, macOS SDK ${SDK_VERSION})..."
+else
+    echo "Building Clipster (${CONFIG}, macOS SDK ${SDK_VERSION})..."
+fi
 
-BIN_DIR="$(swift build -c "${CONFIG}" --show-bin-path "${PLATFORM_LINKER_FLAGS[@]}" ${SWIFT_BUILD_ARGS:-})"
+swift build -c "${CONFIG}" "${BUILD_FLAGS[@]}" ${SWIFT_BUILD_ARGS:-}
+
+BIN_DIR="$(swift build -c "${CONFIG}" --show-bin-path "${BUILD_FLAGS[@]}" ${SWIFT_BUILD_ARGS:-})"
 BIN_PATH="${BIN_DIR}/Clipster"
 
 if [[ ! -f "${BIN_PATH}" ]]; then
@@ -57,6 +64,9 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/Clipster"
 cp "${ROOT_DIR}/Sources/ClipsterApp/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
 chmod +x "${MACOS_DIR}/Clipster"
+
+# Local builds always disable automatic updates so unsigned/local installs never self-update.
+/usr/libexec/PlistBuddy -c "Set :ClipsterAutoUpdateEnabled NO" "${CONTENTS_DIR}/Info.plist"
 
 if [[ -d "${ICON_PATH}" ]]; then
     echo "Compiling app icon..."
@@ -74,38 +84,17 @@ if [[ -d "${ICON_PATH}" ]]; then
         "${ICON_PATH}"
 fi
 
-resolve_signing_identity() {
-    if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-        printf '%s\n' "${CODESIGN_IDENTITY}"
-        return 0
-    fi
+SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+SIGN_ARGS=(--force --deep --sign "${SIGN_IDENTITY}")
+if [[ -f "${ENTITLEMENTS_PATH}" ]]; then
+    SIGN_ARGS+=(--entitlements "${ENTITLEMENTS_PATH}")
+fi
 
-    local identities
-    identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-
-    local match
-    match="$(printf '%s\n' "${identities}" | awk -F'"' '
-        $2 ~ /^Developer ID Application:/ && dev_id == "" { dev_id = $2 }
-        $2 ~ /^Apple Development:/ && apple_dev == "" { apple_dev = $2 }
-        END {
-            if (dev_id != "") print dev_id
-            else if (apple_dev != "") print apple_dev
-        }
-    ')"
-
-    if [[ -n "${match}" ]]; then
-        printf '%s\n' "${match}"
-    else
-        printf '%s\n' "-"
-    fi
-}
-
-SIGN_IDENTITY="$(resolve_signing_identity)"
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
     echo "Signing ${APP_DIR} (ad-hoc)..."
 else
     echo "Signing ${APP_DIR} with ${SIGN_IDENTITY}..."
 fi
-codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_DIR}"
+codesign "${SIGN_ARGS[@]}" "${APP_DIR}"
 
 echo "Built ${APP_DIR}"

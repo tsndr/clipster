@@ -93,6 +93,7 @@ final class MenuBarDropdownViewModel {
 
 struct MenuBarDropdownView: View {
     @Bindable var viewModel: MenuBarDropdownViewModel
+    var updateManager: UpdateManager
     let onShowHistory: () -> Void
     let onClearHistory: () -> Void
     let onQuit: () -> Void
@@ -117,6 +118,7 @@ struct MenuBarDropdownView: View {
                 pastingSection
                 Divider()
                 menuBarSection
+                UpdateBannerView(updateManager: updateManager)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

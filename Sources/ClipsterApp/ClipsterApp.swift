@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var store: HistoryStore?
     private let settingsStore = SettingsStore()
     private let hotKeyManager = HotKeyManager()
+    private let updateManager = UpdateManager()
     private var monitor: ClipboardMonitor?
     private var pasteService: PasteService?
     private var panelController: HistoryPanelController?
@@ -78,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             panel?.refreshIfVisible()
         }
         clipboardMonitor.start()
+        updateManager.start()
 
         if let bundleID = Bundle.main.bundleIdentifier {
             reopenObserver = DistributedNotificationCenter.default().addObserver(
@@ -106,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updateManager.stop()
         monitor?.stop()
         hotKeyManager.unregister()
         if let id = settingsObserverID {
@@ -130,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func handleReopen() {
         settingsStore.restoreMenuBarIconIfHidden()
         ensureStatusItem()
+        updateManager.checkIfInvokedIntervalElapsed()
     }
 
     private func ensureStatusItem() {
@@ -161,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let view = MenuBarDropdownView(
             viewModel: dropdownViewModel,
+            updateManager: updateManager,
             onShowHistory: { [weak self] in
                 self?.closePopover()
                 self?.panelController?.show()
@@ -200,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showPopover(_ popover: NSPopover) {
         guard let button = statusItem?.button else { return }
         dropdownViewModel?.refresh()
+        updateManager.checkIfInvokedIntervalElapsed()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         if let window = popover.contentViewController?.view.window {

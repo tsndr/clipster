@@ -7,7 +7,7 @@ RELEASE_APP   := $(BUILD_DIR)/$(APP_NAME).app
 INSTALL_DIR   := /Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 
-.PHONY: help build release test run install uninstall clean
+.PHONY: help build release package test test-release run install uninstall clean
 
 help: ## List available commands
 	@echo "Available commands:"
@@ -16,11 +16,17 @@ help: ## List available commands
 build: ## Build Debug configuration
 	./scripts/bundle.sh debug "$(DEBUG_APP)"
 
-release: ## Build Release configuration
-	./scripts/bundle.sh release "$(RELEASE_APP)"
+release: ## Build universal Release configuration
+	CLIPSTER_UNIVERSAL=1 CODESIGN_IDENTITY=- ./scripts/bundle.sh release "$(RELEASE_APP)"
+
+package: ## Build local ad-hoc universal DMG
+	./scripts/release.sh --allow-adhoc --skip-notarize --skip-tests
 
 test: ## Run unit tests
 	swift test
+
+test-release: ## Run release pipeline tests
+	./scripts/test-release-pipeline.sh
 
 run: build ## Build Debug and launch Clipster.app
 	open "$(DEBUG_APP)"

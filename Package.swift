@@ -23,7 +23,8 @@ let package = Package(
                 .linkedLibrary("sqlite3"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("AppKit"),
-                .linkedFramework("ApplicationServices")
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("Security")
             ]
         ),
         .executableTarget(
@@ -31,6 +32,7 @@ let package = Package(
             dependencies: ["ClipsterCore"],
             exclude: [
                 "Resources/Info.plist",
+                "Resources/Clipster.entitlements",
                 "Resources/AppIcon.icon"
             ]
         ),
