@@ -517,7 +517,7 @@ kbd {
 /* Showcase */
 .showcase-grid {
   display: grid;
-  grid-template-columns: 1.56fr 1fr;
+  grid-template-columns: 1.61fr 1fr;
   gap: 24px;
   align-items: start;
 }

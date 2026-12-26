@@ -48,7 +48,7 @@
 
 <table>
   <tr>
-    <td align="center" width="61%">
+    <td align="center" width="62%">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/history-search-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/history-search-light.png" />
@@ -57,7 +57,7 @@
       <br />
       <sub><b>Instant Search</b>: Filter across text, images, and copied files in real time.</sub>
     </td>
-    <td align="center" width="39%">
+    <td align="center" width="38%">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/menubar-dropdown-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/menubar-dropdown-light.png" />
