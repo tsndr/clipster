@@ -7,7 +7,7 @@ RELEASE_APP   := $(BUILD_DIR)/$(APP_NAME).app
 INSTALL_DIR   := /Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 
-.PHONY: help build release package test test-release run install uninstall clean
+.PHONY: help build release package test test-release test-site run install uninstall clean
 
 help: ## List available commands
 	@echo "Available commands:"
@@ -27,6 +27,9 @@ test: ## Run unit tests
 
 test-release: ## Run release pipeline tests
 	./scripts/test-release-pipeline.sh
+
+test-site: ## Run GitHub Pages site tests
+	node --test docs/tests/site.test.mjs
 
 run: build ## Build Debug and launch Clipster.app
 	open "$(DEBUG_APP)"
