@@ -1179,7 +1179,8 @@ test("site static security, integrity, and release hook checks", () => {
     );
   }
 
-  assert.match(html, /\bdata-star-count\b/, "Missing star count badge hook");
+  const starBadges = [...html.matchAll(/\bdata-star-count(?=[\s>])/g)];
+  assert.equal(starBadges.length, 2, "Expected star count badges in header and hero");
   assert.match(html, /\brole="status"\s+aria-live="polite"/, "Missing polite live region");
   assert.match(html, /shasum -a 256 -c -- /, "Checksum command should include -- end-of-options");
   assert.doesNotMatch(html, /\u2014/, "Em dash found in docs/index.html");

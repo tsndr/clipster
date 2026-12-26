@@ -360,6 +360,10 @@ kbd {
   box-shadow: 0 6px 22px rgba(245, 185, 82, 0.2);
 }
 
+.header-star-btn {
+  gap: 6px;
+}
+
 .btn-primary {
   background: var(--accent);
   color: #ffffff;
