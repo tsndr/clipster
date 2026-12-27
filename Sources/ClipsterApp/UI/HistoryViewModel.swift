@@ -5,12 +5,41 @@ import Foundation
 import ImageIO
 import Observation
 
-private final class FileIconCacheEntry: NSObject {
-    let image: NSImage?
+enum FilePreview {
+    case thumbnail(NSImage)
+    case icon(NSImage)
 
-    init(_ image: NSImage?) {
-        self.image = image
+    var image: NSImage {
+        switch self {
+        case .thumbnail(let image), .icon(let image):
+            return image
+        }
     }
+
+    func isSame(as other: FilePreview) -> Bool {
+        switch (self, other) {
+        case (.thumbnail(let lhs), .thumbnail(let rhs)),
+             (.icon(let lhs), .icon(let rhs)):
+            return lhs === rhs
+        default:
+            return false
+        }
+    }
+}
+
+private final class FilePreviewCacheEntry: NSObject {
+    let preview: FilePreview
+
+    init(_ preview: FilePreview) {
+        self.preview = preview
+    }
+}
+
+private struct FilePreviewProbe: Sendable {
+    let exists: Bool
+    let resolvedURL: URL?
+    let cacheKey: String?
+    let isImageCandidate: Bool
 }
 
 @MainActor
@@ -31,12 +60,13 @@ final class HistoryViewModel {
     var selectedItemID: UUID?
     var statusMessage: String?
     private(set) var focusTrigger = 0
+    private(set) var mediaReloadToken = 0
     private(set) var loadedThumbnails: [UUID: NSImage] = [:]
-    private(set) var loadedFileIcons: [String: NSImage] = [:]
+    private(set) var loadedFilePreviews: [String: FilePreview] = [:]
 
     private let store: HistoryStore
     private let thumbnailCache = NSCache<NSString, NSImage>()
-    private let fileIconCache = NSCache<NSString, FileIconCacheEntry>()
+    private let filePreviewCache = NSCache<NSString, FilePreviewCacheEntry>()
     private let onSelectItem: (ClipboardItem) -> Void
 
     private var suppressSearchReload = false
@@ -45,13 +75,14 @@ final class HistoryViewModel {
     private var isLoadingMore = false
     private var searchTask: Task<Void, Never>?
     private var inFlightThumbnailIDs: Set<UUID> = []
-    private var inFlightFileIconPaths: Set<String> = []
+    private var inFlightFilePreviewPaths: Set<String> = []
+    private var validatedFilePathsInSession: Set<String> = []
 
     init(store: HistoryStore, onSelectItem: @escaping (ClipboardItem) -> Void) {
         self.store = store
         self.onSelectItem = onSelectItem
         self.thumbnailCache.countLimit = 200
-        self.fileIconCache.countLimit = 200
+        self.filePreviewCache.countLimit = 200
     }
 
     func requestSearchFocus() {
@@ -65,10 +96,10 @@ final class HistoryViewModel {
         loadedLimit = Self.pageSize
         isLoadingMore = false
 
-        // Clear per-session file icon cache so moved/deleted files reflect current disk state.
-        fileIconCache.removeAllObjects()
-        loadedFileIcons.removeAll()
-        inFlightFileIconPaths.removeAll()
+        // Re-validate disk state on each panel open without discarding fingerprint-cached previews.
+        validatedFilePathsInSession.removeAll()
+        inFlightFilePreviewPaths.removeAll()
+        mediaReloadToken &+= 1
 
         suppressSearchReload = true
         searchQuery = ""
@@ -191,14 +222,11 @@ final class HistoryViewModel {
         return thumbnailCache.object(forKey: filename as NSString)
     }
 
-    func cachedFileIcon(for item: ClipboardItem) -> NSImage? {
+    func cachedFilePreview(for item: ClipboardItem) -> FilePreview? {
         guard item.kind == .files, let firstPath = item.filePaths.first else {
             return nil
         }
-        if let loaded = loadedFileIcons[firstPath] {
-            return loaded
-        }
-        return fileIconCache.object(forKey: firstPath as NSString)?.image
+        return loadedFilePreviews[firstPath]
     }
 
     func loadMediaIfNeeded(for item: ClipboardItem) async {
@@ -208,7 +236,7 @@ final class HistoryViewModel {
         case .image:
             await loadThumbnailIfNeeded(for: item)
         case .files:
-            await loadFileIconIfNeeded(for: item)
+            await loadFilePreviewIfNeeded(for: item)
         }
     }
 
@@ -241,6 +269,8 @@ final class HistoryViewModel {
 
         let validIDs = Set(visible.map(\.id))
         loadedThumbnails = loadedThumbnails.filter { validIDs.contains($0.key) }
+        let validFilePaths = Set(visible.compactMap { $0.kind == .files ? $0.filePaths.first : nil })
+        loadedFilePreviews = loadedFilePreviews.filter { validFilePaths.contains($0.key) }
 
         if !resetSelectionToFirst,
            let selectedItemID,
@@ -254,7 +284,9 @@ final class HistoryViewModel {
         guard let filename = item.thumbnailFilename ?? item.blobFilename else { return }
         let key = filename as NSString
         if let cached = thumbnailCache.object(forKey: key) {
-            loadedThumbnails[item.id] = cached
+            if loadedThumbnails[item.id] !== cached {
+                loadedThumbnails[item.id] = cached
+            }
             return
         }
         guard !inFlightThumbnailIDs.contains(item.id) else { return }
@@ -278,30 +310,103 @@ final class HistoryViewModel {
         loadedThumbnails[item.id] = image
     }
 
-    private func loadFileIconIfNeeded(for item: ClipboardItem) async {
+    private func loadFilePreviewIfNeeded(for item: ClipboardItem) async {
         guard let firstPath = item.filePaths.first else { return }
-        let key = firstPath as NSString
-        if let entry = fileIconCache.object(forKey: key) {
-            if let image = entry.image {
-                loadedFileIcons[firstPath] = image
-            }
+        guard !validatedFilePathsInSession.contains(firstPath),
+              !inFlightFilePreviewPaths.contains(firstPath) else {
             return
         }
-        guard !inFlightFileIconPaths.contains(firstPath) else { return }
-        inFlightFileIconPaths.insert(firstPath)
-        defer { inFlightFileIconPaths.remove(firstPath) }
 
-        let exists = await Task.detached(priority: .utility) {
-            FileManager.default.fileExists(atPath: firstPath)
+        let sessionToken = mediaReloadToken
+        inFlightFilePreviewPaths.insert(firstPath)
+        defer {
+            if mediaReloadToken == sessionToken {
+                inFlightFilePreviewPaths.remove(firstPath)
+            }
+        }
+
+        let probe = await Task.detached(priority: .userInitiated) {
+            Self.probeFile(atPath: firstPath)
         }.value
 
-        guard !Task.isCancelled else { return }
-        if exists {
-            let icon = NSWorkspace.shared.icon(forFile: firstPath)
-            fileIconCache.setObject(FileIconCacheEntry(icon), forKey: key)
-            loadedFileIcons[firstPath] = icon
-        } else {
-            fileIconCache.setObject(FileIconCacheEntry(nil), forKey: key)
+        guard !Task.isCancelled, mediaReloadToken == sessionToken else { return }
+        guard probe.exists else {
+            validatedFilePathsInSession.insert(firstPath)
+            loadedFilePreviews.removeValue(forKey: firstPath)
+            return
         }
+
+        if let cacheKey = probe.cacheKey,
+           let cached = filePreviewCache.object(forKey: cacheKey as NSString) {
+            validatedFilePathsInSession.insert(firstPath)
+            setLoadedFilePreview(cached.preview, forPath: firstPath)
+            return
+        }
+
+        var cgThumbnail: CGImage?
+        if probe.isImageCandidate, let resolvedURL = probe.resolvedURL {
+            cgThumbnail = await Task.detached(priority: .userInitiated) {
+                ImageProcessor.makeThumbnailCGImage(fromFileURL: resolvedURL, maxPixelSize: 128)
+            }.value
+            guard !Task.isCancelled, mediaReloadToken == sessionToken else { return }
+        }
+
+        let preview: FilePreview
+        if let cgThumbnail {
+            let image = NSImage(
+                cgImage: cgThumbnail,
+                size: NSSize(width: cgThumbnail.width, height: cgThumbnail.height)
+            )
+            preview = .thumbnail(image)
+        } else {
+            preview = .icon(NSWorkspace.shared.icon(forFile: firstPath))
+        }
+
+        validatedFilePathsInSession.insert(firstPath)
+        if let cacheKey = probe.cacheKey {
+            filePreviewCache.setObject(FilePreviewCacheEntry(preview), forKey: cacheKey as NSString)
+        }
+        setLoadedFilePreview(preview, forPath: firstPath)
+    }
+
+    private func setLoadedFilePreview(_ preview: FilePreview, forPath path: String) {
+        if let existing = loadedFilePreviews[path], existing.isSame(as: preview) {
+            return
+        }
+        loadedFilePreviews[path] = preview
+    }
+
+    private nonisolated static func probeFile(atPath path: String) -> FilePreviewProbe {
+        let url = URL(fileURLWithPath: path)
+        let resolvedURL = url.resolvingSymlinksInPath()
+        guard let values = try? resolvedURL.resourceValues(forKeys: [
+            .isRegularFileKey,
+            .contentModificationDateKey,
+            .fileSizeKey
+        ]) else {
+            let exists = FileManager.default.fileExists(atPath: path)
+            return FilePreviewProbe(exists: exists, resolvedURL: nil, cacheKey: nil, isImageCandidate: false)
+        }
+
+        let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let size = values.fileSize ?? 0
+        let cacheKey = "\(path)|\(mtime)|\(size)"
+        let cloudValues = try? resolvedURL.resourceValues(forKeys: [
+            .isUbiquitousItemKey,
+            .ubiquitousItemDownloadingStatusKey
+        ])
+        let isDownloaded = !(cloudValues?.isUbiquitousItem == true && cloudValues?.ubiquitousItemDownloadingStatus == .notDownloaded)
+        let isImageCandidate = values.isRegularFile == true
+            && isDownloaded
+            && size > 0
+            && size <= ImageProcessor.maxFileThumbnailBytes
+            && ImageProcessor.isImageFile(at: resolvedURL)
+
+        return FilePreviewProbe(
+            exists: true,
+            resolvedURL: resolvedURL,
+            cacheKey: cacheKey,
+            isImageCandidate: isImageCandidate
+        )
     }
 }

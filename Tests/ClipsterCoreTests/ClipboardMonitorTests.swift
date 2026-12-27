@@ -1,5 +1,8 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import ClipsterCore
 
@@ -247,4 +250,131 @@ final class ClipboardMonitorTests: XCTestCase {
         let thumbCG = try XCTUnwrap(ImageProcessor.makeThumbnailCGImage(from: largePNG, maxPixelSize: 64))
         XCTAssertLessThanOrEqual(max(thumbCG.width, thumbCG.height), 64)
     }
+
+    func testImageFileThumbnailGenerationAndFiltering() throws {
+        let pngURL = tempDir.appendingPathComponent("photo.png")
+        try makeTestPNG(width: 240, height: 120, color: (30, 140, 220)).write(to: pngURL)
+        XCTAssertTrue(ImageProcessor.isImageFile(at: pngURL))
+
+        let pngThumb = try XCTUnwrap(ImageProcessor.makeThumbnailCGImage(fromFileURL: pngURL, maxPixelSize: 64))
+        XCTAssertEqual(pngThumb.width, 64)
+        XCTAssertEqual(pngThumb.height, 32)
+
+        // EXIF orientation 6 (90 deg CW) on a 200x100 JPEG should yield a portrait thumbnail.
+        let orientedJPEGURL = tempDir.appendingPathComponent("portrait.jpg")
+        try makeTestJPEG(width: 200, height: 100, color: (200, 80, 40), orientation: 6).write(to: orientedJPEGURL)
+        let jpegThumb = try XCTUnwrap(ImageProcessor.makeThumbnailCGImage(fromFileURL: orientedJPEGURL, maxPixelSize: 80))
+        XCTAssertEqual(jpegThumb.width, 40)
+        XCTAssertEqual(jpegThumb.height, 80)
+
+        // Symlink to a valid image file should still generate a thumbnail.
+        let symlinkURL = tempDir.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: pngURL)
+        XCTAssertTrue(ImageProcessor.isImageFile(at: symlinkURL))
+        XCTAssertNotNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: symlinkURL, maxPixelSize: 64))
+
+        // Oversized file limit should be enforced.
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: pngURL, maxPixelSize: 64, maxFileBytes: 10))
+
+        // Non-image, empty, directory, missing, and broken symlink paths must return nil.
+        let textURL = tempDir.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: textURL)
+        XCTAssertFalse(ImageProcessor.isImageFile(at: textURL))
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: textURL))
+
+        let pdfURL = tempDir.appendingPathComponent("doc.pdf")
+        try Data("%PDF-1.4".utf8).write(to: pdfURL)
+        XCTAssertFalse(ImageProcessor.isImageFile(at: pdfURL))
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: pdfURL))
+
+        let emptyPNGURL = tempDir.appendingPathComponent("empty.png")
+        try Data().write(to: emptyPNGURL)
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: emptyPNGURL))
+
+        XCTAssertFalse(ImageProcessor.isImageFile(at: tempDir))
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: tempDir))
+
+        let missingURL = tempDir.appendingPathComponent("missing.png")
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: missingURL))
+
+        let brokenLinkURL = tempDir.appendingPathComponent("broken.png")
+        try FileManager.default.createSymbolicLink(at: brokenLinkURL, withDestinationURL: missingURL)
+        XCTAssertNil(ImageProcessor.makeThumbnailCGImage(fromFileURL: brokenLinkURL))
+    }
+
+    func testSupportedPasteboardImageTypesAndJPEGReading() throws {
+        XCTAssertTrue(ImageProcessor.isSupportedPasteboardImageType(UTType.png.identifier))
+        XCTAssertTrue(ImageProcessor.isSupportedPasteboardImageType(UTType.tiff.identifier))
+        XCTAssertTrue(ImageProcessor.isSupportedPasteboardImageType(UTType.jpeg.identifier))
+        XCTAssertTrue(ImageProcessor.isSupportedPasteboardImageType(UTType.gif.identifier))
+        XCTAssertFalse(ImageProcessor.isSupportedPasteboardImageType(UTType.pdf.identifier))
+        XCTAssertFalse(ImageProcessor.isSupportedPasteboardImageType(UTType.plainText.identifier))
+        XCTAssertFalse(ImageProcessor.isSupportedPasteboardImageType(UTType.rtf.identifier))
+
+        let pb = NSPasteboard(name: NSPasteboard.Name("clipster.test.jpeg.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+
+        let client = SystemPasteboardClient(pasteboard: pb)
+        let jpeg = makeTestJPEG(width: 24, height: 16, color: (120, 40, 200))
+
+        // JPEG-only pasteboard item should be read as image data and produce a thumbnail.
+        pb.clearContents()
+        let jpegItem = NSPasteboardItem()
+        XCTAssertTrue(jpegItem.setData(jpeg, forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier)))
+        XCTAssertTrue(pb.writeObjects([jpegItem]))
+
+        let snapshot = try XCTUnwrap(client.readSnapshot(ignoringTypes: ClipboardMonitor.ignoredTypes))
+        XCTAssertEqual(snapshot.imageData, jpeg)
+        let processed = try XCTUnwrap(ImageProcessor.process(rawData: try XCTUnwrap(snapshot.imageData)))
+        XCTAssertEqual(processed.width, 24)
+        XCTAssertEqual(processed.height, 16)
+        XCTAssertNotNil(processed.thumbnailData)
+
+        // PDF paired with plain text must not be mistaken for a raster image.
+        pb.clearContents()
+        let docItem = NSPasteboardItem()
+        XCTAssertTrue(docItem.setData(Data("%PDF-1.4".utf8), forType: .pdf))
+        XCTAssertTrue(docItem.setString("Copied heading", forType: .string))
+        XCTAssertTrue(pb.writeObjects([docItem]))
+
+        let textSnapshot = try XCTUnwrap(client.readSnapshot(ignoringTypes: ClipboardMonitor.ignoredTypes))
+        XCTAssertNil(textSnapshot.imageData)
+        XCTAssertEqual(textSnapshot.plainText, "Copied heading")
+    }
+}
+
+private func makeTestJPEG(
+    width: Int,
+    height: Int,
+    color: (UInt8, UInt8, UInt8),
+    orientation: Int = 1
+) -> Data {
+    let bytesPerPixel = 4
+    let bytesPerRow = width * bytesPerPixel
+    var pixels = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
+    for i in stride(from: 0, to: pixels.count, by: 4) {
+        pixels[i] = color.0
+        pixels[i + 1] = color.1
+        pixels[i + 2] = color.2
+        pixels[i + 3] = 255
+    }
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let ctx = CGContext(
+        data: &pixels,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    let image = ctx.makeImage()!
+    let data = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)!
+    let properties: [CFString: Any] = [
+        kCGImagePropertyOrientation: orientation
+    ]
+    CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+    CGImageDestinationFinalize(dest)
+    return data as Data
 }

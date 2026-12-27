@@ -92,14 +92,14 @@ struct HistoryPopupView: View {
                             HistoryItemRow(
                                 item: item,
                                 thumbnail: viewModel.cachedThumbnail(for: item),
-                                fileIcon: viewModel.cachedFileIcon(for: item),
+                                filePreview: viewModel.cachedFilePreview(for: item),
                                 isSelected: viewModel.selectedItemID == item.id,
                                 isHovered: hoveredID == item.id,
                                 onSelect: { viewModel.activate(item) },
                                 onDelete: { viewModel.delete(item) }
                             )
                             .id(item.id)
-                            .task(id: item.id) {
+                            .task(id: RowMediaTaskID(itemID: item.id, reloadToken: viewModel.mediaReloadToken)) {
                                 await viewModel.loadMediaIfNeeded(for: item)
                             }
                             .onAppear {
@@ -176,10 +176,15 @@ private struct FallbackSurfaceModifier: ViewModifier {
     }
 }
 
+private struct RowMediaTaskID: Hashable {
+    let itemID: UUID
+    let reloadToken: Int
+}
+
 private struct HistoryItemRow: View {
     let item: ClipboardItem
     let thumbnail: NSImage?
-    let fileIcon: NSImage?
+    let filePreview: FilePreview?
     let isSelected: Bool
     let isHovered: Bool
     let onSelect: () -> Void
@@ -230,29 +235,37 @@ private struct HistoryItemRow: View {
             iconBadge(systemName: "doc.text")
         case .image:
             if let thumbnail {
-                Image(nsImage: thumbnail)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 36, height: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
-                    )
+                thumbnailPreview(thumbnail)
             } else {
                 iconBadge(systemName: "photo")
             }
         case .files:
-            if let fileIcon {
-                Image(nsImage: fileIcon)
+            switch filePreview {
+            case .thumbnail(let image):
+                thumbnailPreview(image)
+            case .icon(let icon):
+                Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(width: 34, height: 34)
-            } else {
+            case nil:
                 iconBadge(systemName: "doc.on.doc")
             }
         }
+    }
+
+    private func thumbnailPreview(_ image: NSImage) -> some View {
+        Image(nsImage: image)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+            .frame(width: 36, height: 36)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
+            )
     }
 
     private func iconBadge(systemName: String) -> some View {
