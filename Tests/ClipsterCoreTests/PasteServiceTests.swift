@@ -6,6 +6,8 @@ final class MockPasteEventSender: PasteEventSender, @unchecked Sendable {
     var trusted: Bool
     var sendResult: Bool
     private(set) var sendCallCount = 0
+    private(set) var requestPermissionCallCount = 0
+    var onSend: (() -> Void)?
 
     init(trusted: Bool = true, sendResult: Bool = true) {
         self.trusted = trusted
@@ -16,8 +18,14 @@ final class MockPasteEventSender: PasteEventSender, @unchecked Sendable {
         trusted
     }
 
+    func requestAccessibilityPermission() -> Bool {
+        requestPermissionCallCount += 1
+        return trusted
+    }
+
     func sendPasteCommand() -> Bool {
         sendCallCount += 1
+        onSend?()
         return sendResult
     }
 }
@@ -142,5 +150,57 @@ final class PasteServiceTests: XCTestCase {
         let outcome = await service.restoreAndPaste(lightweightItem, autoPaste: true)
         XCTAssertEqual(outcome, .pasted)
         XCTAssertEqual(mockPB.writtenRequests, [.text(fullText)])
+    }
+
+    func testRestoreAndPasteRunsBeforeSendPasteBeforeSendingEvent() async throws {
+        var events: [String] = []
+        let sender = MockPasteEventSender(trusted: true, sendResult: true)
+        sender.onSend = { events.append("sendPasteCommand") }
+        let service = PasteService(pasteboard: mockPB, store: store, eventSender: sender)
+        let item = try store.record(payload: .text("ordered"))
+
+        let outcome = await service.restoreAndPaste(
+            item,
+            autoPaste: true,
+            onChangeCount: { _ in events.append("onChangeCount") },
+            beforeSendPaste: { events.append("beforeSendPaste") }
+        )
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(events, ["onChangeCount", "beforeSendPaste", "sendPasteCommand"])
+    }
+
+    func testRestoreAndPasteSkipsBeforeSendPasteWhenCopiedOnlyAndHandlesEventFailure() async throws {
+        let untrustedSender = MockPasteEventSender(trusted: false, sendResult: true)
+        let untrustedService = PasteService(pasteboard: mockPB, store: store, eventSender: untrustedSender)
+        let item = try store.record(payload: .text("check"))
+
+        var beforeCalled = false
+        let untrustedOutcome = await untrustedService.restoreAndPaste(
+            item,
+            autoPaste: true,
+            beforeSendPaste: { beforeCalled = true }
+        )
+        XCTAssertEqual(untrustedOutcome, .copiedOnly(reason: .accessibilityNotGranted))
+        XCTAssertFalse(beforeCalled)
+
+        XCTAssertFalse(untrustedService.requestAccessibilityPermission())
+        XCTAssertEqual(untrustedSender.requestPermissionCallCount, 1)
+
+        let failingSender = MockPasteEventSender(trusted: true, sendResult: false)
+        let failingService = PasteService(pasteboard: mockPB, store: store, eventSender: failingSender)
+        let failOutcome = await failingService.restoreAndPaste(
+            item,
+            autoPaste: true,
+            beforeSendPaste: { beforeCalled = true }
+        )
+        XCTAssertEqual(failOutcome, .copiedOnly(reason: .eventFailed))
+        XCTAssertTrue(beforeCalled)
+        XCTAssertEqual(failingSender.sendCallCount, 1)
+    }
+
+    func testVirtualKeyCodeForVReturnsValidKeyCode() {
+        let keyCode = SystemPasteEventSender.virtualKeyCodeForV()
+        XCTAssertLessThan(keyCode, 128)
     }
 }

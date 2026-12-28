@@ -204,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showPopover(_ popover: NSPopover) {
         guard let button = statusItem?.button else { return }
+        panelController?.capturePreviousAppIfNeeded()
         dropdownViewModel?.refresh()
         updateManager.checkIfInvokedIntervalElapsed()
         NSApp.activate(ignoringOtherApps: true)

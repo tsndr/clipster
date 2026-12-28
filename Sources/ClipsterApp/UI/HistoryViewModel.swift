@@ -74,6 +74,7 @@ final class HistoryViewModel {
     private var canLoadMore = false
     private var isLoadingMore = false
     private var searchTask: Task<Void, Never>?
+    private var hasPendingSearch = false
     private var inFlightThumbnailIDs: Set<UUID> = []
     private var inFlightFilePreviewPaths: Set<String> = []
     private var validatedFilePathsInSession: Set<String> = []
@@ -92,6 +93,7 @@ final class HistoryViewModel {
     func prepareForDisplay() {
         searchTask?.cancel()
         searchTask = nil
+        hasPendingSearch = false
         statusMessage = nil
         loadedLimit = Self.pageSize
         isLoadingMore = false
@@ -124,6 +126,7 @@ final class HistoryViewModel {
                 (try? store.fetchItems(query: query, limit: limit + 1, includeFullText: false)) ?? []
             }.value
             guard !Task.isCancelled, let self, self.searchQuery == query else { return }
+            self.hasPendingSearch = false
             self.applyFetchedRows(fetched, limit: limit, resetSelectionToFirst: false)
         }
     }
@@ -167,11 +170,26 @@ final class HistoryViewModel {
     }
 
     func activateSelected() {
+        flushPendingSearchIfNeeded()
         guard let currentID = selectedItemID,
               let item = items.first(where: { $0.id == currentID }) else {
             return
         }
         activate(item)
+    }
+
+    private func flushPendingSearchIfNeeded() {
+        guard hasPendingSearch else { return }
+        searchTask?.cancel()
+        searchTask = nil
+        hasPendingSearch = false
+
+        let fetched = (try? store.fetchItems(
+            query: searchQuery,
+            limit: loadedLimit + 1,
+            includeFullText: false
+        )) ?? []
+        applyFetchedRows(fetched, limit: loadedLimit, resetSelectionToFirst: false)
     }
 
     func activate(_ item: ClipboardItem) {
@@ -244,6 +262,7 @@ final class HistoryViewModel {
         searchTask?.cancel()
         loadedLimit = Self.pageSize
         isLoadingMore = false
+        hasPendingSearch = true
 
         let query = searchQuery
         let limit = loadedLimit
@@ -258,6 +277,7 @@ final class HistoryViewModel {
                 (try? store.fetchItems(query: query, limit: limit + 1, includeFullText: false)) ?? []
             }.value
             guard !Task.isCancelled, let self, self.searchQuery == query else { return }
+            self.hasPendingSearch = false
             self.applyFetchedRows(fetched, limit: limit, resetSelectionToFirst: false)
         }
     }

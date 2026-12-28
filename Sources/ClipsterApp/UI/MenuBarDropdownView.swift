@@ -67,7 +67,9 @@ final class MenuBarDropdownViewModel {
     }
 
     func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+        isAccessibilityTrusted = pasteService.requestAccessibilityPermission()
+        if !isAccessibilityTrusted,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
     }

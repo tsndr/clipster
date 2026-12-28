@@ -103,6 +103,8 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
     private var viewModel: HistoryViewModel?
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
+    private var isHandlingSelection = false
+    private var hasPromptedForAccessibility = false
 
     init(
         store: HistoryStore,
@@ -125,11 +127,15 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    func show() {
+    func capturePreviousAppIfNeeded() {
         let frontmost = NSWorkspace.shared.frontmostApplication
         if frontmost?.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousApp = frontmost
         }
+    }
+
+    func show() {
+        capturePreviousAppIfNeeded()
 
         let panel = ensurePanel()
         viewModel?.prepareForDisplay()
@@ -144,7 +150,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
         removeKeyMonitor()
         panel?.orderOut(nil)
         if restorePreviousApp {
-            previousApp?.activate()
+            restoreFocus(to: previousApp)
         }
     }
 
@@ -260,12 +266,28 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
         panel.setFrameOrigin(NSPoint(x: originX, y: originY))
     }
 
+    private func restoreFocus(to targetApp: NSRunningApplication?) {
+        if let targetApp, !targetApp.isTerminated {
+            NSApp.yieldActivation(to: targetApp)
+            if !targetApp.activate() {
+                NSApp.deactivate()
+            }
+        } else {
+            NSApp.deactivate()
+        }
+    }
+
     private func handleSelection(_ item: ClipboardItem) {
+        guard !isHandlingSelection else { return }
+        isHandlingSelection = true
+
         let settings = settingsStore.load()
         let targetApp = previousApp
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.isHandlingSelection = false }
+
             let outcome = await self.pasteService.restoreAndPaste(
                 item,
                 autoPaste: settings.autoPasteEnabled,
@@ -275,24 +297,30 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
                 beforeSendPaste: { [weak self] in
                     self?.removeKeyMonitor()
                     self?.panel?.orderOut(nil)
-                    NSApp.deactivate()
-                    targetApp?.activate()
-                    for _ in 0..<15 {
-                        if targetApp?.isActive == true { break }
+                    self?.restoreFocus(to: targetApp)
+                    for _ in 0..<30 {
+                        if let targetApp, !targetApp.isTerminated {
+                            if targetApp.isActive && !NSApp.isActive { break }
+                        } else if !NSApp.isActive {
+                            break
+                        }
                         try? await Task.sleep(for: .milliseconds(10))
                     }
-                    try? await Task.sleep(for: .milliseconds(20))
+                    try? await Task.sleep(for: .milliseconds(50))
                 }
             )
 
             switch outcome {
             case .pasted:
-                break
-            case .copiedOnly:
+                self.hasPromptedForAccessibility = false
+            case .copiedOnly(let reason):
                 self.removeKeyMonitor()
                 self.panel?.orderOut(nil)
-                NSApp.deactivate()
-                targetApp?.activate()
+                self.restoreFocus(to: targetApp)
+                if reason == .accessibilityNotGranted, !self.hasPromptedForAccessibility {
+                    self.hasPromptedForAccessibility = true
+                    self.pasteService.requestAccessibilityPermission()
+                }
             case .failed(let error):
                 switch error {
                 case .missingFiles:
@@ -310,6 +338,10 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel?.isVisible == true else { return event }
+            if let textInput = self.panel?.firstResponder as? NSTextInputClient,
+               textInput.hasMarkedText() {
+                return event
+            }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
             switch Int(event.keyCode) {
@@ -320,6 +352,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate {
                 self.viewModel?.moveSelection(delta: -1)
                 return nil
             case kVK_Return, kVK_ANSI_KeypadEnter:
+                guard !event.isARepeat else { return nil }
                 self.viewModel?.activateSelected()
                 return nil
             case kVK_Escape:

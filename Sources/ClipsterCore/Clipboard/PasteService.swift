@@ -23,27 +23,107 @@ public enum PasteOutcome: Equatable, Sendable {
 
 public protocol PasteEventSender: Sendable {
     func isAccessibilityTrusted() -> Bool
+    @discardableResult
+    func requestAccessibilityPermission() -> Bool
     func sendPasteCommand() -> Bool
 }
 
+public extension PasteEventSender {
+    @discardableResult
+    func requestAccessibilityPermission() -> Bool {
+        isAccessibilityTrusted()
+    }
+}
+
 public struct SystemPasteEventSender: PasteEventSender {
+    private static let trustedCheckPromptOptionKey = "AXTrustedCheckOptionPrompt"
+
     public init() {}
 
     public func isAccessibilityTrusted() -> Bool {
         AXIsProcessTrusted()
     }
 
+    @discardableResult
+    public func requestAccessibilityPermission() -> Bool {
+        let options = [Self.trustedCheckPromptOptionKey: true] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
     public func sendPasteCommand() -> Bool {
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let keyDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
+        let keyCode = Self.virtualKeyCodeForV()
+        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+            return false
+        }
+        // Suppress local keyboard events briefly so a still-held Return key does not interfere with ⌘V.
+        source.setLocalEventsFilterDuringSuppressionState(
+            [.permitLocalMouseEvents, .permitSystemDefinedEvents],
+            state: .eventSuppressionStateSuppressionInterval
+        )
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
             return false
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        keyDown.post(tap: .cghidEventTap)
-        keyUp.post(tap: .cghidEventTap)
+        keyDown.post(tap: .cgSessionEventTap)
+        keyUp.post(tap: .cgSessionEventTap)
         return true
+    }
+
+    public static func virtualKeyCodeForV() -> CGKeyCode {
+        guard Thread.isMainThread else {
+            return CGKeyCode(kVK_ANSI_V)
+        }
+        if let current = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+           let code = keyCode(forCharacter: "v", in: current) {
+            return code
+        }
+        if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+           let code = keyCode(forCharacter: "v", in: ascii) {
+            return code
+        }
+        return CGKeyCode(kVK_ANSI_V)
+    }
+
+    private static func keyCode(forCharacter target: Character, in inputSource: TISInputSource) -> CGKeyCode? {
+        guard let rawLayoutData = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData) else {
+            return nil
+        }
+        let layoutData = Unmanaged<CFData>.fromOpaque(rawLayoutData).takeUnretainedValue() as Data
+        let keyboardType = UInt32(LMGetKbdType())
+        let commandModifierState = UInt32((cmdKey >> 8) & 0xFF)
+        let targetString = String(target)
+
+        return layoutData.withUnsafeBytes { rawBuffer -> CGKeyCode? in
+            guard let layoutPtr = rawBuffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
+                return nil
+            }
+            for candidate in 0..<128 {
+                var deadKeyState: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var length = 0
+                let status = UCKeyTranslate(
+                    layoutPtr,
+                    UInt16(candidate),
+                    UInt16(kUCKeyActionDisplay),
+                    commandModifierState,
+                    keyboardType,
+                    OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                    &deadKeyState,
+                    chars.count,
+                    &length,
+                    &chars
+                )
+                if status == noErr,
+                   length == 1,
+                   let scalar = UnicodeScalar(chars[0]),
+                   Character(scalar).lowercased() == targetString {
+                    return CGKeyCode(candidate)
+                }
+            }
+            return nil
+        }
     }
 }
 
@@ -68,6 +148,11 @@ public final class PasteService {
 
     public func isAccessibilityTrusted() -> Bool {
         eventSender.isAccessibilityTrusted()
+    }
+
+    @discardableResult
+    public func requestAccessibilityPermission() -> Bool {
+        eventSender.requestAccessibilityPermission()
     }
 
     public func restoreToPasteboard(

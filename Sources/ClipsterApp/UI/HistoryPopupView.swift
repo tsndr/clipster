@@ -38,7 +38,10 @@ struct HistoryPopupView: View {
 
             HistorySearchField(
                 text: $viewModel.searchQuery,
-                focusGeneration: viewModel.focusTrigger
+                focusGeneration: viewModel.focusTrigger,
+                onSubmit: {
+                    viewModel.activateSelected()
+                }
             )
 
             if !viewModel.searchQuery.isEmpty {
